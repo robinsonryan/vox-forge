@@ -67,6 +67,19 @@ impl App {
         }
     }
 
+    /// Show the user-facing side effect of a state-machine command issued
+    /// mid-pipeline (e.g. "No speech detected", transcription errors).
+    fn surface(command: &DictationCommand) {
+        match command {
+            DictationCommand::Notify { message } => crate::notify::notify("VoxForge", message),
+            DictationCommand::HandleError { message } => {
+                tracing::error!("Error: {message}");
+                crate::notify::notify_error(message);
+            }
+            _ => {}
+        }
+    }
+
     /// Run the daemon loop -- listens for hotkey events and processes dictation.
     #[allow(clippy::too_many_lines)]
     pub async fn run_daemon(
@@ -330,8 +343,10 @@ impl App {
                                             "[skipped] Recording too short ({}ms < {}ms minimum)",
                                             buffer.duration_ms, self.config.audio.min_recording_ms
                                         );
-                                        self.state_machine
+                                        let cmd = self
+                                            .state_machine
                                             .handle_event(DictationEvent::RecordingTooShort);
+                                        Self::surface(&cmd);
                                     } else {
                                         // Process: transcribe -> format -> output
                                         self.process_audio(buffer).await;
@@ -347,6 +362,9 @@ impl App {
                                 }
                             }
                         }
+                        // Every path above (empty transcript, too short, STT
+                        // error, output done) ends back at Idle.
+                        self.set_tray_state(TrayState::Idle).await;
                     }
                     DictationCommand::Notify { message } => {
                         crate::notify::notify("VoxForge", &message);
@@ -427,18 +445,21 @@ impl App {
                     "[transcribed] ({}ms) \"{}\"",
                     result.duration_ms, result.text
                 );
-                self.state_machine
+                let cmd = self
+                    .state_machine
                     .handle_event(DictationEvent::TranscriptionComplete {
                         text: result.text.clone(),
                     });
+                Self::surface(&cmd);
                 Some(result.text)
             }
             Err(e) => {
-                tracing::error!("[error] Transcription failed: {e}");
-                self.state_machine
+                let cmd = self
+                    .state_machine
                     .handle_event(DictationEvent::ErrorOccurred {
                         message: format!("Transcription failed: {e}"),
                     });
+                Self::surface(&cmd);
                 None
             }
         }
