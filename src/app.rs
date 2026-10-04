@@ -15,7 +15,7 @@ use crate::output::TextOutput;
 use crate::output::typing::TypingOutput;
 use crate::providers::llm::LlmProvider;
 use crate::providers::stt::SttProvider;
-use crate::state::{DictationCommand, DictationEvent, DictationStateMachine};
+use crate::state::{DictationCommand, DictationEvent, DictationState, DictationStateMachine};
 use crate::ui::tray::{TrayHandle, TrayState};
 
 /// Commands sent to the daemon from IPC or the tray (not hotkey events).
@@ -37,6 +37,8 @@ pub struct App {
     correction_log: CorrectionLog,
     state_machine: DictationStateMachine,
     tray: Option<TrayHandle>,
+    /// Set by the toggle press that started the current dictation.
+    skip_enter: bool,
 }
 
 impl App {
@@ -58,6 +60,7 @@ impl App {
             correction_log,
             state_machine: DictationStateMachine::new(),
             tray,
+            skip_enter: false,
         }
     }
 
@@ -154,7 +157,12 @@ impl App {
             {
                 Ok(Some(hotkey_event)) => {
                     let dictation_event = match hotkey_event {
-                        HotkeyEvent::TogglePressed => {
+                        HotkeyEvent::TogglePressed { no_enter } => {
+                            // Only the press that starts a dictation decides
+                            // auto-enter; a manual stop press doesn't change it.
+                            if *self.state_machine.state() == DictationState::Idle {
+                                self.skip_enter = no_enter;
+                            }
                             if is_push_to_talk {
                                 DictationEvent::HotkeyPressed
                             } else {
@@ -421,7 +429,8 @@ impl App {
             });
 
         // Step 4: Output
-        self.output_text(&formatted, &context.executable).await;
+        self.output_text(&formatted, &context.executable, !self.skip_enter)
+            .await;
 
         // Log the dictation for corrections
         let _ = self
@@ -522,9 +531,9 @@ impl App {
         }
     }
 
-    async fn output_text(&mut self, formatted: &str, executable: &str) {
+    async fn output_text(&mut self, formatted: &str, executable: &str, allow_enter: bool) {
         tracing::info!("[typing] Outputting text...");
-        match self.output.output_text(formatted, executable) {
+        match self.output.output_text(formatted, executable, allow_enter) {
             Ok(()) => {
                 tracing::info!("[done] Output complete");
             }

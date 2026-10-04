@@ -315,6 +315,7 @@ Set `provider = "cohere_transcribe"` or `provider = "voxtral"` in the `[transcri
 
 ```bash
 voxforge toggle   # Start/stop recording
+voxforge toggle --no-enter  # Same, but skip auto-enter for this dictation
 voxforge cancel   # Cancel current recording
 voxforge stop     # Stop the daemon
 voxforge status   # Check daemon status

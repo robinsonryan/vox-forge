@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone)]
 pub enum HotkeyEvent {
     /// The toggle hotkey was pressed down (start recording).
-    TogglePressed,
+    /// `no_enter` skips auto-enter for the dictation this press starts.
+    TogglePressed { no_enter: bool },
     /// The toggle hotkey was released (stop recording in push-to-talk mode).
     ToggleReleased,
     /// The cancel hotkey was pressed.
@@ -84,7 +85,9 @@ impl HotkeyListener {
                 if let Ok(event) = receiver.recv() {
                     let hotkey_event = if event.id() == toggle_id {
                         match event.state() {
-                            global_hotkey::HotKeyState::Pressed => Some(HotkeyEvent::TogglePressed),
+                            global_hotkey::HotKeyState::Pressed => {
+                                Some(HotkeyEvent::TogglePressed { no_enter: false })
+                            }
                             global_hotkey::HotKeyState::Released => {
                                 Some(HotkeyEvent::ToggleReleased)
                             }
