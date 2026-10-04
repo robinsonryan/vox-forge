@@ -37,7 +37,11 @@ pub enum Command {
     },
 
     /// Send toggle signal to running daemon
-    Toggle,
+    Toggle {
+        /// Don't press Enter after typing this dictation, even if auto-enter is on
+        #[arg(long)]
+        no_enter: bool,
+    },
 
     /// Send cancel signal to running daemon
     Cancel,
@@ -280,4 +284,27 @@ pub enum AuthAction {
         /// Provider name (anthropic, openai)
         provider: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_defaults_to_auto_enter() {
+        let cli = Cli::try_parse_from(["vox-forge", "toggle"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Toggle { no_enter: false })
+        ));
+    }
+
+    #[test]
+    fn toggle_accepts_no_enter_flag() {
+        let cli = Cli::try_parse_from(["vox-forge", "toggle", "--no-enter"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Toggle { no_enter: true })
+        ));
+    }
 }

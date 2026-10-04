@@ -15,6 +15,7 @@ pub trait TextOutput: Send + Sync {
     ///
     /// `app_executable` is the name (or path) of the focused application,
     /// used to decide whether clipboard paste should be preferred over
-    /// keystroke simulation.
-    fn output_text(&self, text: &str, app_executable: &str) -> Result<()>;
+    /// keystroke simulation. `allow_enter = false` suppresses auto-enter for
+    /// this call even when it is enabled in config.
+    fn output_text(&self, text: &str, app_executable: &str, allow_enter: bool) -> Result<()>;
 }
