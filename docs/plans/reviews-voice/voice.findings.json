@@ -1,0 +1,94 @@
+{
+  "module": "voice",
+  "reviewed_commit": "be73411f51d0ca6fffe84663f3c242e60e3c6a7f",
+  "findings": [
+    {
+      "id": 1,
+      "severity": "major",
+      "file": "src/voice_commands/mod.rs",
+      "line": 101,
+      "summary": "A dictation with \"slash paste\" and no command keeps the cleanup's line breaks and is always typed, so each line break is Enter mid-way, also in terminals and with --no-enter",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 2,
+      "severity": "major",
+      "file": "src/voice_commands/mod.rs",
+      "line": 123,
+      "summary": "A sentence starting with \"Flash\" or \"Splash\" plus a command word is entered as that command, including clear, exit, quit and logout",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 3,
+      "severity": "minor",
+      "file": "src/voice_commands/mod.rs",
+      "line": 110,
+      "summary": "A filler before \"slash\" (\"Um, slash compact\") turns the command into ordinary text",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 4,
+      "severity": "minor",
+      "file": "src/voice_commands/mod.rs",
+      "line": 219,
+      "summary": "A guess from 60% alike replaces a correctly heard name with a look-alike (rename -> resume), and a near-miss of a protected name is typed as another command (logs out -> login out)",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 5,
+      "severity": "minor",
+      "file": "src/app.rs",
+      "line": 714,
+      "summary": "When a delivery step fails or the paste shortcut setting is unusable, the dictation is not delivered and the notification does not say where the words are",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 6,
+      "severity": "minor",
+      "file": "src/output/clipboard.rs",
+      "line": 139,
+      "summary": "Shortcut::parse is a second parser for modifier+key strings beside parse_hotkey, and the two accept different words (meta vs cmd/logo)",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 7,
+      "severity": "minor",
+      "file": "src/voice_commands/list.rs",
+      "line": 297,
+      "summary": "The remote list cache is written with std::fs::write on the async runtime, against the project's no-blocking rule",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 8,
+      "severity": "minor",
+      "file": "src/voice_commands/list.rs",
+      "line": 234,
+      "summary": "No test runs the ssh call (time limit, size limit, kill) or a delivery step failing part-way, so either guard could go without a test failing",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    }
+  ]
+}
