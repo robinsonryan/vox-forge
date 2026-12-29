@@ -37,6 +37,9 @@ pub struct Config {
 
     #[serde(default)]
     pub corrections: CorrectionsConfig,
+
+    #[serde(default)]
+    pub voice_commands: VoiceCommandsConfig,
 }
 
 // ─── General ─────────────────────────────────────────────────────────
@@ -430,6 +433,32 @@ impl Default for CorrectionsConfig {
     }
 }
 
+// ─── Voice commands ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceCommandsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// SSH host whose `~/.claude` skills and commands are known too; empty = none.
+    #[serde(default)]
+    pub source_host: String,
+
+    /// Keys that paste in the focused app, pressed for "slash paste".
+    #[serde(default = "default_paste_shortcut")]
+    pub paste_shortcut: String,
+}
+
+impl Default for VoiceCommandsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source_host: String::new(),
+            paste_shortcut: default_paste_shortcut(),
+        }
+    }
+}
+
 // ─── Default value functions ─────────────────────────────────────────
 
 fn default_true() -> bool {
@@ -614,6 +643,10 @@ fn default_max_examples() -> usize {
     5
 }
 
+fn default_paste_shortcut() -> String {
+    "ctrl+shift+v".to_string()
+}
+
 // ─── Impl ────────────────────────────────────────────────────────────
 
 #[allow(dead_code)]
@@ -788,6 +821,18 @@ mod tests {
             toml::from_str("[audio]\nsilence_margin_db = 12.0\n").expect("deserialize");
         assert_eq!(config.audio.silence_margin_db, 12.0);
         assert_eq!(config.audio.silence_threshold_max_db, -48.0);
+    }
+
+    #[test]
+    fn config_without_voice_commands_loads_defaults() {
+        for toml_str in ["", "[voice_commands]\n"] {
+            let voice = toml::from_str::<Config>(toml_str)
+                .expect("deserialize")
+                .voice_commands;
+            assert!(voice.enabled);
+            assert_eq!(voice.source_host, "");
+            assert_eq!(voice.paste_shortcut, "ctrl+shift+v");
+        }
     }
 
     #[test]

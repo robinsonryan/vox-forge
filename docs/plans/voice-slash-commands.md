@@ -9,21 +9,21 @@ and clipboard contents never reach the LLM, the log or the corrections file.
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| S1 | A dictation whose first word is "slash" is matched against the known command names, longest run of words first (up to 4), ignoring case, spaces, hyphens and punctuation: "Slash Wait, what?" -> `/wait-what`; "Slash code review high." -> `/code-review high` | | | open |
-| S2 | Clear near-misses match too: a sound-alike table for letter names ("Q"/"cue" -> queue) and a high-similarity spelling match that has no close runner-up. `clear`, `exit`, `quit`, `logout` match exactly or not at all | | | open |
-| S3 | "splash" or "flash" as the first word counts as "slash" only when an exact command name follows ("Splash details." -> `/details`; "Flash sales are up" is text) | | | open |
-| S4 | The command name is never sent to the LLM. Words after it: up to three are kept as heard, without the sentence capital and final full stop ("high", "file"); longer text goes through the normal cleanup | | | open |
-| S5 | "slash" first but no clear match: type "/" + the closest name, or the first word heard when nothing is close, then the rest; do NOT press Enter; notify that the command was not recognised | | | open |
-| S6 | "slash" anywhere else is ordinary text ("We need to slash the price"), except "slash paste" (S9) | | | open |
-| S7 | Command names: Claude Code built-ins (constant list) + names in local `~/.claude/skills/*/SKILL.md` and `~/.claude/commands/*.md` + the same two folders on `voice_commands.source_host` over ssh (config, empty = off), non-interactive with a short timeout | | | open |
-| S8 | The list refreshes in the background at start, hourly and on config reload; the last good list is cached in the data dir, so an unreachable host keeps the old one; a refresh never delays a dictation or the start of the daemon | | | open |
-| S9 | "slash paste" anywhere in a dictation puts the clipboard at that spot: text before it is typed, the paste shortcut is pressed, text after it is typed; several per dictation work | | | open |
-| S10 | Vox Forge never reads the clipboard text: it presses the app's paste shortcut, `voice_commands.paste_shortcut`, default `ctrl+shift+v` (terminals and most apps). This also keeps multi-line text from pressing Enter | | | open |
-| S11 | The spot survives cleanup: a marker stands in for it in the LLM text; if the reply does not hold exactly the same number of markers, use the local fallback cleanup instead. The marker is never typed, logged as text only | | | open |
-| S12 | Empty clipboard or no text type on it (checked by type, not content): leave the spot out, notify, do not press Enter | | | open |
-| S13 | Enter (auto-enter, Escape window, `--no-enter`) happens once, at the very end | | | open |
-| S14 | Config `[voice_commands]`: `enabled` (default true), `source_host` (default empty), `paste_shortcut`; old configs load; README documents it; CLI `vox-forge commands` prints the known names and where each came from | | | open |
-| S15 | The "room is loud" warning appears only when the capped threshold is less than 5 dB above the noise floor (today: floor -55.7, threshold -48 is fine) | | | open |
+| S1 | A dictation whose first word is "slash" is matched against the known command names, longest run of words first (up to 4), ignoring case, spaces, hyphens and punctuation: "Slash Wait, what?" -> `/wait-what`; "Slash code review high." -> `/code-review high` | `voice_commands/mod.rs` `parse`, `exact_match` | `recorded_clips_become_their_commands`, `longest_name_wins` | done |
+| S2 | Clear near-misses match too: a sound-alike table for letter names ("Q"/"cue" -> queue) and a high-similarity spelling match that has no close runner-up. `clear`, `exit`, `quit`, `logout` match exactly or not at all | `voice_commands/mod.rs` `near_match`, `SOUND_ALIKES`, `EXACT_ONLY` (at least 85% alike and 10 points ahead of the next name) | `sound_alikes_and_close_spellings_are_clear`, `a_close_runner_up_makes_the_match_unclear`, `exact_only_commands_have_no_near_misses` | done |
+| S3 | "splash" or "flash" as the first word counts as "slash" only when an exact command name follows ("Splash details." -> `/details`; "Flash sales are up" is text) | `voice_commands/mod.rs` `parse`, `MISHEARD_SLASH`; "splash paste" as the first words also pastes | `misheard_slash_needs_an_exact_name`, `slash_paste_becomes_a_marker_anywhere` | done |
+| S4 | The command name is never sent to the LLM. Words after it: up to three are kept as heard, without the sentence capital and final full stop ("high", "file"); longer text goes through the normal cleanup | `voice_commands/mod.rs` `text_as_heard`, `line`; `app.rs` `format_spoken` | `short_arguments_are_kept_as_heard`, `the_command_name_is_never_sent_to_the_llm`, `a_command_line_has_no_line_breaks` | done |
+| S5 | "slash" first but no clear match: type "/" + the closest name, or the first word heard when nothing is close, then the rest; do NOT press Enter; notify that the command was not recognised | `voice_commands/mod.rs` `near_match` (guess from 60% alike), `as_heard`; `app.rs` `delivery`. "Slash" alone types `/` | `unknown_command_is_guessed_or_kept_but_never_clear`, `an_unclear_command_is_typed_without_enter` | done |
+| S6 | "slash" anywhere else is ordinary text ("We need to slash the price"), except "slash paste" (S9) | `voice_commands/mod.rs` `parse` | `slash_inside_a_sentence_is_ordinary_text` | done |
+| S7 | Command names: Claude Code built-ins (constant list) + names in local `~/.claude/skills/*/SKILL.md` and `~/.claude/commands/*.md` + the same two folders on `voice_commands.source_host` over ssh (config, empty = off), non-interactive with a short timeout | `voice_commands/list.rs` `BUILT_IN`, `local_names`, `fetch_names`, `names_from_listing` | `local_skills_and_commands_join_the_built_in_names`, `remote_listing_is_validated`, `ssh_never_prompts_and_never_takes_the_host_as_an_option`. The ssh call itself was not run | built; live ssh check open |
+| S8 | The list refreshes in the background at start, hourly and on config reload; the last good list is cached in the data dir, so an unreachable host keeps the old one; a refresh never delays a dictation or the start of the daemon | `voice_commands/list.rs` `CommandList::spawn`, `store_names`; `app.rs` config reload | `a_failed_refresh_keeps_the_old_list_and_a_reload_updates_it`, `the_last_good_remote_list_is_used_for_its_own_host_only`. The hourly timer has no test | done |
+| S9 | "slash paste" anywhere in a dictation puts the clipboard at that spot: text before it is typed, the paste shortcut is pressed, text after it is typed; several per dictation work | `voice_commands/mod.rs` `mark_pastes`, `segments`; `output/typing.rs` `output_segments` | `slash_paste_becomes_a_marker_anywhere`, `segments_follow_the_spoken_order`, `dictations_are_delivered_and_logged_with_the_marker` | built; live desktop check open |
+| S10 | Vox Forge never reads the clipboard text: it presses the app's paste shortcut, `voice_commands.paste_shortcut`, default `ctrl+shift+v` (terminals and most apps). This also keeps multi-line text from pressing Enter | `output/clipboard.rs` `Shortcut`. Exception: the X11 text check in `has_text` fetches the text and drops it | `shortcut_becomes_key_presses`, `unusable_shortcuts_are_refused`. Real key press untested | built; live desktop check open |
+| S11 | The spot survives cleanup: a marker stands in for it in the LLM text; if the reply does not hold exactly the same number of markers, use the local fallback cleanup instead. The marker is never typed, logged as text only | `PASTE_MARKER`; `format/prompt.rs` `with_paste_rule` (added to the system prompt only when the text has a marker); marker count check in `app.rs` `format_transcript`; text of markers alone skips the LLM | `paste_rule_is_added_only_for_a_marker`, `text_of_markers_alone_never_reaches_the_llm`, `a_lost_marker_uses_the_local_cleanup`, `dictations_are_delivered_and_logged_with_the_marker` | done |
+| S12 | Empty clipboard or no text type on it (checked by type, not content): leave the spot out, notify, do not press Enter | `output/clipboard.rs` `has_text`; `voice_commands/mod.rs` `without_pastes`; `app.rs` `delivery` | `clipboard_text_is_recognised_by_type`, `leaving_out_pastes_joins_the_text`, `an_empty_clipboard_leaves_the_spot_out_without_enter` | built; live desktop check open |
+| S13 | Enter (auto-enter, Escape window, `--no-enter`) happens once, at the very end | `output/typing.rs` `steps`, `auto_enter` | `enter_comes_once_after_the_last_segment`, `no_enter_toggle_applies_to_commands` | done |
+| S14 | Config `[voice_commands]`: `enabled` (default true), `source_host` (default empty), `paste_shortcut`; old configs load; README documents it; CLI `vox-forge commands` prints the known names and where each came from | `config.rs` `VoiceCommandsConfig`; `main.rs` `print_commands`; README | `config_without_voice_commands_loads_defaults`, `commands_lists_slash_commands` | done |
+| S15 | The "room is loud" warning appears only when the capped threshold is less than 5 dB above the noise floor (today: floor -55.7, threshold -48 is fine) | `audio/vad.rs` `Calibration::room_is_loud` | `capped_threshold_is_loud_only_within_5_db_of_the_noise_floor` | done |
 | N1 | Non-goal: spoken file paths (Ryan: leave for now) | — | — | excluded |
 | N2 | Non-goal: plugin commands (`plugin:skill`) and per-project commands | — | — | excluded |
 
@@ -37,8 +37,18 @@ Engine v3 on 13 synthetic clips: "Slash talk." / "Slash Wait, what?" / "Splash d
 check the details." Real voice untested. ssh from little-lenovo to harness-dev works without a
 prompt from a bare environment.
 
+Paste marker, measured against the live LLM: with the marker alone, about half of the replies lost
+it. With the PASTED TEXT rule at the end of the system prompt, 72 of 72 replies kept the markers
+and the words around them, across the four modes. Text of markers alone gets "I'm sorry, no content
+was provided". Cleaning the text on each side separately adds stray full stops.
+
 ## Decisions
 
 - Match in code, not in the LLM: the LLM turned a request into a shell command in tests.
 - Press the paste shortcut instead of typing clipboard text: nothing private is handled and line
   breaks are safe. Ctrl+V does not paste in terminals.
+- A comma or full stop right after "slash paste" is not typed: it belongs to the spoken command and
+  would change a pasted path or link.
+- Dictations with a command or a paste are always typed, also in `clipboard_apps`: that path sends
+  Ctrl+V and replaces the clipboard that is about to be pasted.
+- Line breaks in the LLM's text for a command become spaces, because a typed line break is Enter.

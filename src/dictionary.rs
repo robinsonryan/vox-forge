@@ -148,7 +148,7 @@ fn match_run<'a>(
 }
 
 /// Byte ranges of the whitespace-separated words in `text`.
-fn word_ranges(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn word_ranges(text: &str) -> Vec<Range<usize>> {
     let mut words = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices() {
@@ -163,7 +163,7 @@ fn word_ranges(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Lowercase letters and digits only.
-fn normalise(text: &str) -> String {
+pub(crate) fn normalise(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -171,7 +171,7 @@ fn normalise(text: &str) -> String {
 }
 
 /// `text` without its leading and trailing punctuation.
-fn core(text: &str) -> &str {
+pub(crate) fn core(text: &str) -> &str {
     text.trim_matches(|c: char| !c.is_alphanumeric())
 }
 

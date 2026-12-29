@@ -9,6 +9,15 @@ pub mod typing;
 
 use crate::error::Result;
 
+/// A piece of a dictation, in the order it is delivered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment {
+    /// Text to type.
+    Text(String),
+    /// Press the paste shortcut of the focused app.
+    Paste,
+}
+
 /// Output method for delivering transcribed text to the active application.
 pub trait TextOutput: Send + Sync {
     /// Deliver `text` into the currently focused window.
@@ -18,4 +27,18 @@ pub trait TextOutput: Send + Sync {
     /// keystroke simulation. `allow_enter = false` suppresses auto-enter for
     /// this call even when it is enabled in config.
     fn output_text(&self, text: &str, app_executable: &str, allow_enter: bool) -> Result<()>;
+
+    /// Deliver `segments` in order, then auto-enter once under the same rule.
+    ///
+    /// Always types, also in clipboard-preferred apps: pasting the typed parts
+    /// would overwrite the clipboard that a [`Segment::Paste`] needs.
+    fn output_segments(
+        &self,
+        segments: &[Segment],
+        paste_shortcut: &str,
+        allow_enter: bool,
+    ) -> Result<()>;
+
+    /// Whether the clipboard holds text that can be pasted.
+    fn clipboard_has_text(&self) -> bool;
 }

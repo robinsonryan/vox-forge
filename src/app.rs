@@ -13,12 +13,13 @@ use crate::corrections::CorrectionLog;
 use crate::error::Result;
 use crate::format::prompt::{self, FormattingMode};
 use crate::hotkey::listener::HotkeyEvent;
-use crate::output::TextOutput;
-use crate::output::typing::TypingOutput;
+use crate::output::{Segment, TextOutput};
 use crate::providers::llm::LlmProvider;
 use crate::providers::stt::SttProvider;
 use crate::state::{DictationCommand, DictationEvent, DictationState, DictationStateMachine};
 use crate::ui::tray::{TrayHandle, TrayState};
+use crate::voice_commands::list::CommandList;
+use crate::voice_commands::{self, PASTE_MARKER, Spoken};
 
 /// Commands sent to the daemon from IPC or the tray (not hotkey events).
 #[derive(Debug)]
@@ -51,7 +52,7 @@ async fn calibrate(capture: &AudioCapture, audio: &AudioConfig) -> Calibration {
     } else {
         tracing::warn!("No audio from the microphone: threshold set to {threshold:.1} dB");
     }
-    if calibration.capped {
+    if calibration.room_is_loud {
         tracing::warn!(
             "Room is loud: threshold limited to {max:.1} dB, recordings may need the hotkey to stop"
         );
@@ -83,7 +84,7 @@ fn recalibrated_message(calibration: &Calibration) -> String {
         "Mic recalibrated: threshold {:.1} dB",
         calibration.threshold_db
     );
-    if calibration.capped {
+    if calibration.room_is_loud {
         message.push_str(". The room is loud, so you may need the hotkey to stop recording.");
     }
     message
@@ -112,22 +113,34 @@ pub struct App {
     stt: Box<dyn SttProvider>,
     llm: Box<dyn LlmProvider>,
     window_detector: Box<dyn WindowDetector>,
-    output: TypingOutput,
+    output: Box<dyn TextOutput>,
     correction_log: CorrectionLog,
+    commands: CommandList,
     state_machine: DictationStateMachine,
     tray: Option<TrayHandle>,
     /// Set by the toggle press that started the current dictation.
     skip_enter: bool,
 }
 
+/// How a dictation with a slash command or a clipboard spot is delivered.
+#[derive(Debug, PartialEq, Eq)]
+struct Delivery {
+    segments: Vec<Segment>,
+    allow_enter: bool,
+    /// What the user has to know, one notification each.
+    notices: Vec<String>,
+}
+
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Config,
         stt: Box<dyn SttProvider>,
         llm: Box<dyn LlmProvider>,
         window_detector: Box<dyn WindowDetector>,
-        output: TypingOutput,
+        output: Box<dyn TextOutput>,
         correction_log: CorrectionLog,
+        commands: CommandList,
         tray: Option<TrayHandle>,
     ) -> Self {
         Self {
@@ -137,6 +150,7 @@ impl App {
             window_detector,
             output,
             correction_log,
+            commands,
             state_machine: DictationStateMachine::new(),
             tray,
             skip_enter: false,
@@ -310,6 +324,7 @@ impl App {
                                             );
                                         }
                                         self.config = new_config;
+                                        self.commands.refresh(&self.config.voice_commands);
                                     }
                                     Err(e) => {
                                         tracing::error!("Failed to reload config: {e}");
@@ -504,7 +519,12 @@ impl App {
         );
 
         // Step 3: Format
-        let formatted = self.format_transcript(&transcript, &mode, &context).await;
+        let spoken = if self.config.voice_commands.enabled {
+            voice_commands::parse(&transcript, &self.commands.current())
+        } else {
+            Spoken::ordinary(transcript.clone())
+        };
+        let formatted = self.format_spoken(&spoken, &mode, &context).await;
 
         self.state_machine
             .handle_event(DictationEvent::FormattingComplete {
@@ -512,8 +532,13 @@ impl App {
             });
 
         // Step 4: Output
-        self.output_text(&formatted, &context.executable, !self.skip_enter)
-            .await;
+        if spoken.is_ordinary() {
+            self.output_text(&formatted, &context.executable, !self.skip_enter)
+                .await;
+        } else {
+            let delivery = self.delivery(&spoken, &formatted);
+            self.deliver(&delivery).await;
+        }
 
         // Log the dictation for corrections
         let _ = self
@@ -562,6 +587,22 @@ impl App {
         }
     }
 
+    /// Clean up what was said and put the slash command, if any, in front. The
+    /// command name itself is never sent to the LLM.
+    async fn format_spoken(
+        &self,
+        spoken: &Spoken,
+        mode: &FormattingMode,
+        context: &crate::context::AppContext,
+    ) -> String {
+        let terms = &self.config.dictionary.custom_terms;
+        let text = match spoken.text_as_heard(terms) {
+            Some(text) => text,
+            None => self.format_transcript(&spoken.text, mode, context).await,
+        };
+        spoken.line(&text)
+    }
+
     async fn format_transcript(
         &self,
         transcript: &str,
@@ -590,7 +631,15 @@ impl App {
             &corrections_str,
         );
 
+        let fallback = || {
+            crate::format::fallback::format_fallback(
+                transcript,
+                &self.config.dictionary.custom_terms,
+            )
+        };
+
         if let Some(prompt_text) = system_prompt {
+            let prompt_text = prompt::with_paste_rule(prompt_text, transcript);
             match tokio::time::timeout(
                 std::time::Duration::from_millis(self.config.formatting.timeout_ms),
                 self.llm
@@ -601,36 +650,73 @@ impl App {
                 Ok(Ok(result)) => {
                     let text = prompt::strip_transcript_tags(&result.text);
                     tracing::info!("[formatted] ({}ms) \"{text}\"", result.duration_ms);
-                    text.to_string()
+                    let markers = |text: &str| text.matches(PASTE_MARKER).count();
+                    if markers(text) == markers(transcript) {
+                        return text.to_string();
+                    }
+                    tracing::warn!("[warning] LLM changed the clipboard spots");
                 }
-                Ok(Err(e)) => {
-                    tracing::warn!("[warning] LLM failed: {e}");
-                    tracing::info!("[formatted] (fallback)");
-                    crate::format::fallback::format_fallback(
-                        transcript,
-                        &self.config.dictionary.custom_terms,
-                    )
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        "[warning] LLM timed out ({}ms limit)",
-                        self.config.formatting.timeout_ms
-                    );
-                    tracing::info!("[formatted] (fallback)");
-                    crate::format::fallback::format_fallback(
-                        transcript,
-                        &self.config.dictionary.custom_terms,
-                    )
-                }
+                Ok(Err(e)) => tracing::warn!("[warning] LLM failed: {e}"),
+                Err(_) => tracing::warn!(
+                    "[warning] LLM timed out ({}ms limit)",
+                    self.config.formatting.timeout_ms
+                ),
             }
+            tracing::info!("[formatted] (fallback)");
+            fallback()
         } else {
-            let result = crate::format::fallback::format_fallback(
-                transcript,
-                &self.config.dictionary.custom_terms,
-            );
+            let result = fallback();
             tracing::info!("[formatted] (fallback) \"{result}\"");
             result
         }
+    }
+
+    /// Decide what to type and paste for `line`, and whether Enter may follow.
+    fn delivery(&self, spoken: &Spoken, line: &str) -> Delivery {
+        let mut delivery = Delivery {
+            segments: voice_commands::segments(line),
+            allow_enter: !self.skip_enter,
+            notices: Vec::new(),
+        };
+        if let Some(command) = &spoken.command
+            && !command.is_clear
+        {
+            delivery.allow_enter = false;
+            delivery.notices.push(format!(
+                "Slash command not recognised. Typed /{} without pressing Enter.",
+                command.name
+            ));
+        }
+        if delivery.segments.contains(&Segment::Paste) && !self.output.clipboard_has_text() {
+            delivery.allow_enter = false;
+            delivery.segments = voice_commands::without_pastes(&delivery.segments);
+            delivery.notices.push(
+                "Nothing to paste: there is no text on the clipboard. Enter was not pressed."
+                    .to_string(),
+            );
+        }
+        delivery
+    }
+
+    async fn deliver(&mut self, delivery: &Delivery) {
+        tracing::info!("[typing] Outputting slash command or paste...");
+        for notice in &delivery.notices {
+            tracing::warn!("[warning] {notice}");
+            crate::notify::notify("VoxForge", notice);
+        }
+        match self.output.output_segments(
+            &delivery.segments,
+            &self.config.voice_commands.paste_shortcut,
+            delivery.allow_enter,
+        ) {
+            Ok(()) => tracing::info!("[done] Output complete"),
+            // No clipboard fallback: it would replace what is there to paste.
+            Err(e) => {
+                tracing::error!("[error] Output failed: {e}");
+                crate::notify::notify_error(&e.to_string());
+            }
+        }
+        self.finish_output().await;
     }
 
     async fn output_text(&mut self, formatted: &str, executable: &str, allow_enter: bool) {
@@ -650,6 +736,10 @@ impl App {
             }
         }
 
+        self.finish_output().await;
+    }
+
+    async fn finish_output(&mut self) {
         self.state_machine
             .handle_event(DictationEvent::OutputComplete);
         self.set_tray_state(TrayState::Idle).await;
@@ -663,6 +753,7 @@ mod tests {
     use super::*;
     use crate::providers::llm::FormattingResult;
     use crate::providers::stt::{ModelInfo, ProviderHealth, TranscriptionResult};
+    use crate::voice_commands::list::{KnownCommand, Source};
 
     #[test]
     fn stop_reason_names_only_events_that_end_a_recording() {
@@ -753,6 +844,71 @@ mod tests {
         fails: bool,
     }
 
+    /// LLM that drops every clipboard marker.
+    struct MarkerEater;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for MarkerEater {
+        async fn format(&self, prompt: &str, transcript: &str) -> Result<FormattingResult> {
+            assert!(prompt.contains("PASTED TEXT: [[PASTE]]"));
+            Ok(FormattingResult {
+                text: transcript.replace(PASTE_MARKER, "").to_uppercase(),
+                duration_ms: 0,
+                tokens_used: None,
+                cost_estimate: None,
+            })
+        }
+        fn display_name(&self) -> &'static str {
+            "stub"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn requires_api_key(&self) -> bool {
+            false
+        }
+        async fn health_check(&self) -> Result<ProviderHealth> {
+            Ok(ProviderHealth {
+                ready: true,
+                message: String::new(),
+            })
+        }
+        fn available_models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+    }
+
+    /// The segments, and whether Enter was allowed.
+    type Delivered = (Vec<Segment>, bool);
+
+    /// Output that records deliveries, with or without text on the clipboard.
+    #[derive(Clone, Default)]
+    struct StubOutput {
+        delivered: Arc<Mutex<Vec<Delivered>>>,
+        has_text: bool,
+    }
+
+    impl TextOutput for StubOutput {
+        fn output_text(&self, text: &str, _app: &str, allow_enter: bool) -> Result<()> {
+            // Marked, so a test can tell the ordinary path from segments.
+            self.output_segments(
+                &[Segment::Text(format!("ordinary: {text}"))],
+                "",
+                allow_enter,
+            )
+        }
+        fn output_segments(&self, segments: &[Segment], _keys: &str, enter: bool) -> Result<()> {
+            self.delivered
+                .lock()
+                .expect("not poisoned")
+                .push((segments.to_vec(), enter));
+            Ok(())
+        }
+        fn clipboard_has_text(&self) -> bool {
+            self.has_text
+        }
+    }
+
     #[async_trait::async_trait]
     impl LlmProvider for StubLlm {
         async fn format(&self, _prompt: &str, transcript: &str) -> Result<FormattingResult> {
@@ -804,22 +960,169 @@ mod tests {
             Box::new(StubStt(heard)),
             Box::new(llm),
             Box::new(crate::context::FallbackDetector),
-            TypingOutput::new(0, false, 0, Vec::new()),
+            Box::new(StubOutput {
+                has_text: true,
+                ..StubOutput::default()
+            }),
             CorrectionLog::new(std::path::PathBuf::from("/nonexistent/corrections.jsonl")),
+            CommandList::fixed(
+                ["details", "spec"]
+                    .map(|name| KnownCommand {
+                        name: name.to_string(),
+                        source: Source::BuiltIn,
+                    })
+                    .to_vec(),
+            ),
             None,
         );
         (app, sent)
     }
 
+    const NO_AUDIO: crate::audio::capture::AudioBuffer = crate::audio::capture::AudioBuffer {
+        samples: Vec::new(),
+        sample_rate: 16_000,
+        duration_ms: 0,
+    };
+
+    fn text(text: &str) -> Segment {
+        Segment::Text(text.to_string())
+    }
+
+    /// The typed line and the delivery for a transcript, without delivering it.
+    async fn delivery_of(app: &App, heard: &str) -> (String, Delivery) {
+        let spoken = voice_commands::parse(heard, &app.commands.current());
+        let context = crate::context::AppContext::unknown();
+        let line = app
+            .format_spoken(&spoken, &FormattingMode::Standard, &context)
+            .await;
+        let delivery = app.delivery(&spoken, &line);
+        (line, delivery)
+    }
+
+    #[tokio::test]
+    async fn the_command_name_is_never_sent_to_the_llm() {
+        let (app, sent) = stub_app("", false);
+        let (line, delivery) = delivery_of(&app, "Slash details High.").await;
+        assert_eq!(line, "/details high");
+        assert_eq!(delivery.segments, [text("/details high")]);
+        assert!(delivery.allow_enter);
+        assert_eq!(delivery.notices, Vec::<String>::new());
+        assert!(sent.lock().expect("not poisoned").is_empty());
+
+        let (line, _) = delivery_of(&app, "Slash spec the new calendar feature.").await;
+        assert_eq!(line, "/spec the new calendar feature.");
+        assert_eq!(
+            *sent.lock().expect("not poisoned"),
+            ["<transcript>\nthe new calendar feature.\n</transcript>"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unclear_command_is_typed_without_enter() {
+        let (app, _) = stub_app("", false);
+        let (_, delivery) = delivery_of(&app, "Slash zebra now.").await;
+        assert_eq!(delivery.segments, [text("/zebra now")]);
+        assert!(!delivery.allow_enter);
+        assert!(delivery.notices[0].contains("not recognised"));
+    }
+
+    #[tokio::test]
+    async fn no_enter_toggle_applies_to_commands() {
+        let (mut app, _) = stub_app("", false);
+        app.skip_enter = true;
+        let (_, delivery) = delivery_of(&app, "Slash details.").await;
+        assert!(!delivery.allow_enter);
+        assert_eq!(delivery.notices, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn text_of_markers_alone_never_reaches_the_llm() {
+        let (app, sent) = stub_app("", false);
+        for heard in [
+            "Slash paste.",
+            "slash paste, slash paste",
+            "slash details slash paste slash paste slash paste slash paste",
+        ] {
+            let (_, delivery) = delivery_of(&app, heard).await;
+            assert!(delivery.segments.contains(&Segment::Paste), "{heard}");
+            assert!(delivery.allow_enter);
+        }
+        assert!(sent.lock().expect("not poisoned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_lost_marker_uses_the_local_cleanup() {
+        let (mut app, _) = stub_app("", false);
+        app.llm = Box::new(MarkerEater);
+        let heard = "um here's the error, slash paste, what does it mean?";
+        let (line, delivery) = delivery_of(&app, heard).await;
+        assert_eq!(line, "Here's the error, [[PASTE]], what does it mean?");
+        assert_eq!(
+            delivery.segments,
+            [
+                text("Here's the error, "),
+                Segment::Paste,
+                text(" what does it mean?")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_clipboard_leaves_the_spot_out_without_enter() {
+        let (mut app, _) = stub_app("", false);
+        app.output = Box::new(StubOutput::default());
+        let (_, delivery) = delivery_of(&app, "slash details slash paste").await;
+        assert_eq!(delivery.segments, [text("/details")]);
+        assert!(!delivery.allow_enter);
+        assert!(delivery.notices[0].contains("clipboard"));
+    }
+
+    #[tokio::test]
+    async fn dictations_are_delivered_and_logged_with_the_marker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("corrections.jsonl");
+        for (heard, enabled, segments, logged) in [
+            (
+                "Slash details slash paste.",
+                true,
+                vec![text("/details "), Segment::Paste],
+                "/details [[PASTE]]",
+            ),
+            (
+                "We need to slash the price.",
+                true,
+                vec![text("ordinary: We need to slash the price.")],
+                "We need to slash the price.",
+            ),
+            (
+                "Slash details slash paste.",
+                false,
+                vec![text("ordinary: Slash details slash paste.")],
+                "Slash details slash paste.",
+            ),
+        ] {
+            let (mut app, _) = stub_app(heard, false);
+            let output = StubOutput {
+                has_text: true,
+                ..StubOutput::default()
+            };
+            app.output = Box::new(output.clone());
+            app.config.voice_commands.enabled = enabled;
+            app.correction_log = CorrectionLog::new(log.clone());
+            app.process_audio(NO_AUDIO).await;
+            assert_eq!(
+                *output.delivered.lock().expect("not poisoned"),
+                [(segments, true)]
+            );
+            let entries = app.correction_log.list_recent(1).expect("logged");
+            assert_eq!(entries[0].formatted, logged);
+        }
+    }
+
     #[tokio::test]
     async fn transcribe_applies_the_word_list() {
         let (mut app, _) = stub_app("restart D dev now", false);
-        let audio = crate::audio::capture::AudioBuffer {
-            samples: Vec::new(),
-            sample_rate: 16_000,
-            duration_ms: 0,
-        };
-        let text = app.transcribe(&audio).await;
+        let text = app.transcribe(&NO_AUDIO).await;
         assert_eq!(text.as_deref(), Some("restart ddev now"));
     }
 
@@ -861,8 +1164,9 @@ mod tests {
             Box<dyn SttProvider>,
             Box<dyn LlmProvider>,
             Box<dyn WindowDetector>,
-            TypingOutput,
+            Box<dyn TextOutput>,
             CorrectionLog,
+            CommandList,
             Option<TrayHandle>,
         ) -> App = App::new;
 

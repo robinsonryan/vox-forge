@@ -99,6 +99,9 @@ pub enum Command {
         action: CorrectionAction,
     },
 
+    /// List the slash commands that can be spoken, and where each comes from
+    Commands,
+
     /// Model management
     Model {
         #[command(subcommand)]
@@ -311,6 +314,12 @@ mod tests {
                 }) if file == std::path::Path::new("words.txt")
             ));
         }
+    }
+
+    #[test]
+    fn commands_lists_slash_commands() {
+        let cli = Cli::try_parse_from(["vox-forge", "commands"]).expect("parse");
+        assert!(matches!(cli.command, Some(Command::Commands)));
     }
 
     #[test]

@@ -24,6 +24,7 @@ mod providers;
 mod sidecar;
 mod state;
 mod ui;
+mod voice_commands;
 
 use anyhow::Result;
 use clap::Parser;
@@ -111,6 +112,9 @@ async fn main() -> Result<()> {
         }
         Some(Command::Corrections { action }) => {
             handle_corrections_action(&action, platform.as_ref())?;
+        }
+        Some(Command::Commands) => {
+            print_commands(&config.voice_commands, &platform.data_dir());
         }
         Some(Command::Model { action }) => {
             handle_model_action(action, platform.as_ref())?;
@@ -250,14 +254,20 @@ async fn run_daemon(config: config::Config, platform: Box<dyn platform::Platform
         });
     }
 
+    let commands = voice_commands::list::CommandList::spawn(
+        config.voice_commands.clone(),
+        voice_commands::list::ListPaths::new(&platform.data_dir()),
+    );
+
     // Create and run the app
     let mut app = app::App::new(
         config,
         stt,
         llm,
         window_detector,
-        output,
+        Box::new(output),
         correction_log,
+        commands,
         tray_handle,
     );
     app.run_daemon(hotkey_rx, daemon_cmd_rx, shutdown_rx)
@@ -270,6 +280,16 @@ async fn run_daemon(config: config::Config, platform: Box<dyn platform::Platform
 
     info!("Daemon shut down cleanly");
     Ok(())
+}
+
+// ─── Voice commands ──────────────────────────────────────────────────
+
+/// Print the names the daemon knows. The SSH host's are from its last refresh.
+fn print_commands(config: &config::VoiceCommandsConfig, data_dir: &std::path::Path) {
+    let paths = voice_commands::list::ListPaths::new(data_dir);
+    for command in voice_commands::list::known_commands(config, &paths) {
+        println!("/{:<30} {}", command.name, command.source);
+    }
 }
 
 // ─── Daemon subsystem helpers ────────────────────────────────────────

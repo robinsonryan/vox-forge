@@ -3,6 +3,8 @@
 //! Types text character-by-character or falls back to clipboard paste for
 //! applications listed in `clipboard_apps`.
 
+use super::Segment;
+use super::clipboard::Shortcut;
 use crate::error::{Error, Result};
 
 /// Delivers text by simulating keyboard input.
@@ -39,6 +41,23 @@ impl TypingOutput {
             .iter()
             .any(|app| lower.contains(app.as_str()))
     }
+
+    fn type_text(&self, text: &str) -> Result<()> {
+        if crate::platform::is_wayland() {
+            type_wayland(text, self.keystroke_delay_ms)
+        } else {
+            type_x11(text, self.keystroke_delay_ms)
+        }
+    }
+
+    /// Press Enter unless Escape is pressed within the configured delay.
+    fn auto_enter(&self) -> Result<()> {
+        if self.auto_enter_delay_ms > 0 && wait_for_escape(self.auto_enter_delay_ms) {
+            tracing::info!("Auto-enter cancelled by Escape");
+            return Ok(());
+        }
+        send_enter()
+    }
 }
 
 impl super::TextOutput for TypingOutput {
@@ -47,22 +66,66 @@ impl super::TextOutput for TypingOutput {
             return super::clipboard::paste_text(text);
         }
 
-        if crate::platform::is_wayland() {
-            type_wayland(text, self.keystroke_delay_ms)?;
-        } else {
-            type_x11(text, self.keystroke_delay_ms)?;
-        }
-
+        self.type_text(text)?;
         if self.auto_enter && allow_enter {
-            if self.auto_enter_delay_ms > 0 && wait_for_escape(self.auto_enter_delay_ms) {
-                tracing::info!("Auto-enter cancelled by Escape");
-            } else {
-                send_enter()?;
-            }
+            self.auto_enter()?;
         }
-
         Ok(())
     }
+
+    fn output_segments(
+        &self,
+        segments: &[Segment],
+        paste_shortcut: &str,
+        allow_enter: bool,
+    ) -> Result<()> {
+        // Checked before anything is typed, but only when it is needed.
+        let shortcut = Shortcut::parse(paste_shortcut);
+        if shortcut.is_none() && segments.contains(&Segment::Paste) {
+            return Err(Error::Config(format!(
+                "voice_commands.paste_shortcut \"{paste_shortcut}\" is invalid"
+            )));
+        }
+        for step in steps(segments, self.auto_enter && allow_enter) {
+            match step {
+                Step::Type(text) => self.type_text(text)?,
+                Step::Paste => {
+                    if let Some(shortcut) = &shortcut {
+                        shortcut.press()?;
+                    }
+                }
+                Step::Enter => self.auto_enter()?,
+            }
+        }
+        Ok(())
+    }
+
+    fn clipboard_has_text(&self) -> bool {
+        super::clipboard::has_text()
+    }
+}
+
+/// One action of a delivery made of segments.
+#[derive(Debug, PartialEq, Eq)]
+enum Step<'a> {
+    Type(&'a str),
+    Paste,
+    Enter,
+}
+
+/// The actions for `segments`: Enter comes once, last, and never on its own.
+fn steps(segments: &[Segment], enter: bool) -> Vec<Step<'_>> {
+    let mut steps: Vec<Step> = segments
+        .iter()
+        .map(|segment| match segment {
+            Segment::Text(text) => Step::Type(text),
+            Segment::Paste => Step::Paste,
+        })
+        .collect();
+    if enter && !steps.is_empty() {
+        steps.push(Step::Enter);
+    }
+    steps
 }
 
 /// Send a Return keypress.
@@ -210,6 +273,33 @@ fn type_x11(text: &str, delay_ms: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::TextOutput;
+
+    #[test]
+    fn an_invalid_paste_shortcut_stops_before_anything_is_typed() {
+        let output = TypingOutput::new(0, false, 0, vec![]);
+        let segments = [Segment::Text("a ".to_string()), Segment::Paste];
+        let error = output
+            .output_segments(&segments, "hyper+v", true)
+            .expect_err("invalid shortcut");
+        assert!(error.to_string().contains("hyper+v"));
+    }
+
+    #[test]
+    fn enter_comes_once_after_the_last_segment() {
+        let segments = [
+            Segment::Text("a ".to_string()),
+            Segment::Paste,
+            Segment::Text(" b".to_string()),
+            Segment::Paste,
+        ];
+        let without_enter = [Step::Type("a "), Step::Paste, Step::Type(" b"), Step::Paste];
+        assert_eq!(steps(&segments, false), without_enter);
+        let with_enter = steps(&segments, true);
+        assert_eq!(with_enter[..4], without_enter);
+        assert_eq!(with_enter[4..], [Step::Enter]);
+        assert_eq!(steps(&[], true), []);
+    }
 
     #[test]
     fn should_use_clipboard_matches_case_insensitive() {

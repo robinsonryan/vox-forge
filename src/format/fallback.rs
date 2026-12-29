@@ -56,7 +56,7 @@ fn collapse_spaces(text: &str) -> String {
 }
 
 /// Whether the text starts with a term, spelled exactly as in the dictionary.
-fn starts_with_term(text: &str, terms: &[String]) -> bool {
+pub(crate) fn starts_with_term(text: &str, terms: &[String]) -> bool {
     terms
         .iter()
         .map(|term| term.trim())

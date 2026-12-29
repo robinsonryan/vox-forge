@@ -2,6 +2,9 @@
 //!
 //! On Wayland: uses `wl-copy` to set clipboard and `wtype` to simulate Ctrl+V.
 //! On X11: uses arboard + enigo.
+//!
+//! Also presses the paste shortcut for "slash paste", which leaves the
+//! clipboard alone.
 
 use std::time::Duration;
 
@@ -113,4 +116,164 @@ fn paste_x11(text: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The keys that paste in the focused app.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    /// Named as `wtype` names them: `ctrl`, `shift`, `alt`, `logo`.
+    modifiers: Vec<&'static str>,
+    key: ShortcutKey,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutKey {
+    Char(char),
+    Insert,
+}
+
+impl Shortcut {
+    /// Parse a shortcut like `ctrl+shift+v` or `shift+insert`. The last part is
+    /// a letter, a digit or `insert`, and there must be a modifier.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.to_lowercase();
+        let (modifiers, key) = text.rsplit_once('+')?;
+        let modifiers = modifiers
+            .split('+')
+            .map(|name| match name.trim() {
+                "ctrl" | "control" => Some("ctrl"),
+                "shift" => Some("shift"),
+                "alt" => Some("alt"),
+                "super" | "logo" | "win" | "cmd" => Some("logo"),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut chars = key.trim().chars();
+        let key = match (chars.next()?, chars.next()) {
+            (c, None) if c.is_ascii_alphanumeric() => ShortcutKey::Char(c),
+            _ if key.trim() == "insert" => ShortcutKey::Insert,
+            _ => return None,
+        };
+        Some(Self { modifiers, key })
+    }
+
+    /// Press the shortcut and give the app time to paste.
+    pub fn press(&self) -> Result<()> {
+        if crate::platform::is_wayland() {
+            let status = std::process::Command::new("wtype")
+                .args(self.wtype_args())
+                .status()
+                .map_err(|e| Error::Output(format!("Failed to run wtype: {e}")))?;
+            if !status.success() {
+                return Err(Error::Output("wtype paste shortcut failed".to_string()));
+            }
+        } else {
+            self.press_x11()?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    fn wtype_args(&self) -> Vec<String> {
+        let key = match self.key {
+            ShortcutKey::Char(c) => c.to_string(),
+            ShortcutKey::Insert => "Insert".to_string(),
+        };
+        let hold = self.modifiers.iter().flat_map(|name| ["-M", name]);
+        let release = self.modifiers.iter().rev().flat_map(|name| ["-m", name]);
+        hold.chain(["-k", key.as_str()])
+            .chain(release)
+            .map(String::from)
+            .collect()
+    }
+
+    fn press_x11(&self) -> Result<()> {
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+
+        let mut enigo = Enigo::new(&Settings::default())
+            .map_err(|e| Error::Output(format!("Failed to create enigo: {e}")))?;
+        let modifiers = self.modifiers.iter().map(|name| match *name {
+            "ctrl" => Key::Control,
+            "shift" => Key::Shift,
+            "alt" => Key::Alt,
+            _ => Key::Meta,
+        });
+        let key = match self.key {
+            ShortcutKey::Char(c) => Key::Unicode(c),
+            ShortcutKey::Insert => Key::Insert,
+        };
+
+        let mut result = Ok(());
+        for modifier in modifiers.clone() {
+            result = result.and_then(|()| enigo.key(modifier, Direction::Press));
+        }
+        result = result.and_then(|()| enigo.key(key, Direction::Click));
+        // Release every modifier even after a failure, or it stays held down.
+        for modifier in modifiers.rev() {
+            let released = enigo.key(modifier, Direction::Release);
+            result = result.and(released);
+        }
+        result.map_err(|e| Error::Output(format!("Paste shortcut failed: {e}")))
+    }
+}
+
+/// Whether the clipboard holds text. On Wayland only the offered types are
+/// listed; X11 has no such query here, so the text is fetched and dropped.
+pub fn has_text() -> bool {
+    if !crate::platform::is_wayland() {
+        return arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.get_text())
+            .is_ok_and(|text| !text.is_empty());
+    }
+    match std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .output()
+    {
+        // An empty clipboard is reported as a failure.
+        Ok(output) => {
+            output.status.success() && offers_text(&String::from_utf8_lossy(&output.stdout))
+        }
+        Err(e) => {
+            tracing::warn!("Failed to run wl-paste: {e}");
+            false
+        }
+    }
+}
+
+/// Whether a list of clipboard types, one per line, includes plain text.
+fn offers_text(types: &str) -> bool {
+    types.lines().map(str::trim).any(|name| {
+        name.starts_with("text/plain") || matches!(name, "UTF8_STRING" | "STRING" | "TEXT")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_becomes_key_presses() {
+        let args = |text| Shortcut::parse(text).expect("valid").wtype_args().join(" ");
+        assert_eq!(
+            args("ctrl+shift+v"),
+            "-M ctrl -M shift -k v -m shift -m ctrl"
+        );
+        assert_eq!(args("Shift + Insert"), "-M shift -k Insert -m shift");
+        assert_eq!(args("Super+V"), "-M logo -k v -m logo");
+    }
+
+    #[test]
+    fn unusable_shortcuts_are_refused() {
+        for text in ["", "v", "ctrl+", "+v", "ctrl+shift", "hyper+v", "ctrl+é"] {
+            assert_eq!(Shortcut::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn clipboard_text_is_recognised_by_type() {
+        assert!(offers_text("text/html\ntext/plain;charset=utf-8\n"));
+        assert!(offers_text("UTF8_STRING\n"));
+        assert!(!offers_text(""));
+        assert!(!offers_text("image/png\ntext/html\n"));
+    }
 }

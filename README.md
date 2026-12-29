@@ -276,6 +276,11 @@ clipboard_apps = ["kitty", "alacritty", "gnome-terminal"]
 
 [dictionary]
 custom_terms = ["Kubernetes", "GraphQL", "Claude"]
+
+[voice_commands]
+enabled = true
+source_host = ""                # SSH host whose ~/.claude skills and commands are known too
+paste_shortcut = "ctrl+shift+v" # pressed for "slash paste"
 ```
 
 ## Whisper models
@@ -340,6 +345,24 @@ The list is `custom_terms` under `[dictionary]` in the config file, and the Dict
 1. **Spelling pass.** Up to four words in a row that match a term, ignoring case, spaces and hyphens, become the term: "CC stake" → "CCStake", "D dev" → "ddev". This also works in raw mode and when the LLM is unavailable. Ordinary words that spell a term when joined are replaced too: with "Workday" in the list, "my work day" becomes "my Workday". Other punctuation blocks a match unless the term contains it, so "it's" never becomes "ITS". A single word is changed only if it has a capital after its first letter or a hyphen the term lacks, so "SIFT" becomes "Sift" but "sift through the logs" stays as it is.
 2. **LLM cleanup.** The list goes into the formatting prompt, so the LLM can fix words that only sound like a term.
 
+### Slash commands and pasting
+
+Start a dictation with "slash" to run a Claude Code command:
+
+- "Slash code review high" types `/code-review high`. Up to three words after the command are typed as heard; longer text is cleaned up like any dictation.
+- Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly.
+- If no command clearly matches, the closest name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
+
+Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`.
+
+These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too.
+
+```bash
+voxforge commands   # List the known names and where each comes from
+```
+
+The names are Claude Code's built-in commands plus the skills and commands in `~/.claude`. Set `source_host` to add those of another computer; `ssh <host>` must work there without a password prompt. The list refreshes at start, every hour, and on `voxforge reload-config`. While the host cannot be reached, its last list is used.
+
 ### Corrections
 
 Log corrections to improve future formatting:
@@ -402,6 +425,7 @@ src/
 ├── output/           # Text delivery (typing simulation / clipboard paste)
 ├── platform/         # OS-specific code (Linux, Windows)
 ├── providers/        # STT and LLM provider traits + implementations
+├── voice_commands/   # Spoken slash commands and "slash paste"
 └── ui/               # egui settings GUI and system tray
 ```
 
