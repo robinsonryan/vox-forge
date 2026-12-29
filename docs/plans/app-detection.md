@@ -40,3 +40,8 @@ To check on little-lenovo
 3. Ordinary dictation into Ghostty and COSMIC Terminal is typed, and Enter follows.
 4. Close the last window, then dictate: nothing crashes and the app is unknown.
 5. Log out and in, or restart cosmic-comp: detection works again without a daemon restart.
+- After review: for an app in `terminal_apps` the window title is not used to pick the formatting
+  mode, only the app id. A terminal's title is whatever the shell or Claude Code puts there ("Fix the
+  mail import" chose email style, whose paragraph breaks are typed as Enter). Dictation into Ghostty
+  keeps the standard style it has today.
+- "Activated" does mean keyboard focus on COSMIC (cosmic-comp aef7e8b, `update_active`).
