@@ -1119,6 +1119,38 @@ mod tests {
         }
     }
 
+    /// A typed line break is Enter, so only ordinary dictation may have one.
+    #[tokio::test]
+    async fn line_breaks_are_typed_only_in_ordinary_dictation() {
+        for (heard, segments) in [
+            (
+                "Look: slash paste\n\n1. Explain it.\n2. Fix it.",
+                vec![
+                    text("Look: "),
+                    Segment::Paste,
+                    text(" 1. Explain it. 2. Fix it."),
+                ],
+            ),
+            (
+                "1. Explain it.\n2. Fix it.",
+                vec![text("ordinary: 1. Explain it.\n2. Fix it.")],
+            ),
+        ] {
+            let (mut app, _) = stub_app(heard, false);
+            let output = StubOutput {
+                has_text: true,
+                ..StubOutput::default()
+            };
+            app.output = Box::new(output.clone());
+            app.skip_enter = true;
+            app.process_audio(NO_AUDIO).await;
+            assert_eq!(
+                *output.delivered.lock().expect("not poisoned"),
+                [(segments, false)]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn transcribe_applies_the_word_list() {
         let (mut app, _) = stub_app("restart D dev now", false);

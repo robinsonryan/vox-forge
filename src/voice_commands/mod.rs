@@ -15,10 +15,15 @@ use list::KnownCommand;
 /// Stands for the clipboard in text that is cleaned up or logged. Never typed.
 pub const PASTE_MARKER: &str = "[[PASTE]]";
 
-/// What the speech engine writes for "slash" when it mishears the first word.
-const MISHEARD_SLASH: [&str; 2] = ["splash", "flash"];
+/// What the speech engine sometimes writes for "slash". It counts only when the
+/// whole dictation is "splash" and a command, because it is also a plain word.
+const MISHEARD_SLASH: &str = "splash";
 
-/// Commands that end a session or lose its context: a near-miss never becomes one.
+/// Sounds before "slash" that are not words; `""` is punctuation on its own.
+const FILLERS: [&str; 3] = ["um", "uh", ""];
+
+/// Commands that end a session or lose its context. They must be heard exactly,
+/// after a real "slash"; a near-miss of one becomes no command at all.
 const EXACT_ONLY: [&str; 4] = ["clear", "exit", "quit", "logout"];
 
 /// Words the speech engine writes for a letter name, and what they stand for.
@@ -37,7 +42,7 @@ const CLEAR_PERCENT: usize = 85;
 const CLEAR_LEAD_PERCENT: usize = 10;
 
 /// Similarity (percent) a name needs to be typed, without Enter, as a guess.
-const GUESS_PERCENT: usize = 60;
+const GUESS_PERCENT: usize = 75;
 
 /// A transcript split into its slash command and the rest.
 #[derive(Debug, PartialEq, Eq)]
@@ -87,30 +92,50 @@ impl Spoken {
         (!has_words && !self.is_ordinary()).then(|| self.text.clone())
     }
 
-    /// The whole line to type, given the cleaned-up `text`.
+    /// The whole line to deliver, given the cleaned-up `text`.
     ///
-    /// A command stays on one line, because a typed line break presses Enter.
+    /// A command or a paste is always typed, so it stays on one line: a typed
+    /// line break presses Enter. Ordinary text is left as it is.
     pub fn line(&self, text: &str) -> String {
+        if self.is_ordinary() {
+            return text.to_string();
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         match &self.command {
-            Some(command) => {
-                let words: Vec<&str> = text.split_whitespace().collect();
-                format!("/{} {}", command.name, words.join(" "))
-                    .trim_end()
-                    .to_string()
-            }
-            None => text.to_string(),
+            Some(command) => format!("/{} {text}", command.name).trim_end().to_string(),
+            None => text,
         }
     }
 }
 
-/// Find the slash command and the clipboard spots in a transcript.
+/// Find the slash command and the clipboard spots in a transcript. Without
+/// either, the text is the transcript, unchanged.
 pub fn parse(transcript: &str, known: &[KnownCommand]) -> Spoken {
+    let spoken = parse_from_slash(after_fillers(transcript), known);
+    if spoken.is_ordinary() {
+        Spoken::ordinary(transcript.to_string())
+    } else {
+        spoken
+    }
+}
+
+/// The transcript from "slash" on when only fillers come before it, otherwise
+/// all of it.
+fn after_fillers(transcript: &str) -> &str {
+    word_ranges(transcript)
+        .into_iter()
+        .map(|range| (range.start, normalise(&transcript[range])))
+        .find(|(_, word)| !FILLERS.contains(&word.as_str()))
+        .filter(|(_, word)| word == "slash" || word == MISHEARD_SLASH)
+        .map_or(transcript, |(start, _)| &transcript[start..])
+}
+
+fn parse_from_slash(transcript: &str, known: &[KnownCommand]) -> Spoken {
     let text = mark_pastes(transcript);
     let words = word_ranges(&text);
     let first = words.first().map_or("", |range| &text[range.clone()]);
     let first = normalise(first);
-    let is_slash = first == "slash";
-    if !is_slash && !MISHEARD_SLASH.contains(&first.as_str()) {
+    if first != "slash" && first != MISHEARD_SLASH {
         return Spoken::ordinary(text);
     }
 
@@ -120,9 +145,14 @@ pub fn parse(transcript: &str, known: &[KnownCommand]) -> Spoken {
         .take_while(|word| !word.contains(PASTE_MARKER))
         .take(MAX_NAME_WORDS)
         .collect();
-    let found = exact_match(&candidates, known).or_else(|| {
-        is_slash.then(|| near_match(&candidates, known).unwrap_or_else(|| as_heard(&candidates)))
-    });
+    let exact = exact_match(&candidates, known);
+    let found = if first == MISHEARD_SLASH {
+        exact.filter(|(command, used)| *used == words.len() - 1 && !is_exact_only(&command.name))
+    } else {
+        exact
+            .or_else(|| near_match(&candidates, known))
+            .or_else(|| Some(as_heard(&candidates)))
+    };
     let Some((command, used)) = found else {
         return Spoken::ordinary(text);
     };
@@ -137,10 +167,10 @@ fn mark_pastes(transcript: &str) -> String {
     let words = word_ranges(transcript);
     let mut result = String::with_capacity(transcript.len());
     let mut copied = 0;
-    for (i, pair) in words.windows(2).enumerate() {
+    for pair in words.windows(2) {
         let (slash, paste) = (&transcript[pair[0].clone()], &transcript[pair[1].clone()]);
         let heard = normalise(slash);
-        let is_slash = heard == "slash" || (i == 0 && MISHEARD_SLASH.contains(&heard.as_str()));
+        let is_slash = heard == "slash" || (words.len() == 2 && heard == MISHEARD_SLASH);
         if !is_slash || normalise(paste) != "paste" {
             continue;
         }
@@ -179,6 +209,10 @@ fn match_keys(words: &[String], known: &[KnownCommand]) -> Option<(SpokenCommand
     })
 }
 
+fn is_exact_only(name: &str) -> bool {
+    EXACT_ONLY.contains(&normalise(name).as_str())
+}
+
 fn clear_command(name: &str) -> SpokenCommand {
     SpokenCommand {
         name: name.to_string(),
@@ -187,6 +221,7 @@ fn clear_command(name: &str) -> SpokenCommand {
 }
 
 /// The command the words nearly spell, or a guess that must not be entered.
+/// `None` when no name is close, or when an exact-only one is.
 fn near_match(words: &[&str], known: &[KnownCommand]) -> Option<(SpokenCommand, usize)> {
     let words: Vec<String> = words.iter().map(|word| normalise(word)).collect();
     let sounded: Vec<String> = words
@@ -215,17 +250,12 @@ fn near_match(words: &[&str], known: &[KnownCommand]) -> Option<(SpokenCommand, 
         .collect();
     scored.sort_by_key(|&(score, used, _)| Reverse((score, used)));
 
-    let is_protected = |name: &str| EXACT_ONLY.contains(&normalise(name).as_str());
-    let &(score, Reverse(used), name) = scored.iter().find(|(.., name)| !is_protected(name))?;
-    let next_best = scored
-        .iter()
-        .filter(|(.., other)| *other != name)
-        .map(|(score, ..)| *score)
-        .max()
-        .unwrap_or(0);
-    if score < GUESS_PERCENT {
+    scored.retain(|&(score, ..)| score >= GUESS_PERCENT);
+    if scored.iter().any(|(.., name)| is_exact_only(name)) {
         return None;
     }
+    let &(score, Reverse(used), name) = scored.first()?;
+    let next_best = scored.get(1).map_or(0, |(score, ..)| *score);
     let command = SpokenCommand {
         name: name.to_string(),
         is_clear: score >= CLEAR_PERCENT && score >= next_best + CLEAR_LEAD_PERCENT,
@@ -424,16 +454,78 @@ mod tests {
     }
 
     #[test]
-    fn misheard_slash_needs_an_exact_name() {
+    fn splash_counts_only_when_the_whole_dictation_is_a_command() {
+        for (transcript, name) in [
+            ("Splash hand off", "handoff"),
+            ("Splash status harness.", "status-harness"),
+            ("Um, splash details.", "details"),
+        ] {
+            assert_eq!(heard(transcript), command(name, true, ""), "{transcript}");
+        }
         for transcript in [
-            "Flash sales are up",
+            "Splash details high.",
             "Splash detail.",
             "Splash cue the music.",
+            "Splash.",
+            "Um, splash of water.",
+            "Splash memory is cheap.",
+            "Splash clear.",
+            "Splash exit.",
+            "Splash quit",
+            "Splash log out.",
+            "Splash clear water on it.",
+            "Splash paste on the wall.",
             "Flash.",
+            "Flash details.",
+            "Flash paste.",
+            "Flash sales are up",
+            "Flash memory is cheaper than it used to be.",
+            "Flash exit signs are required by code.",
         ] {
-            assert!(heard(transcript).is_ordinary(), "{transcript}");
+            assert_eq!(
+                heard(transcript),
+                Spoken::ordinary(transcript.to_string()),
+                "{transcript}"
+            );
         }
-        assert_eq!(heard("Flash hand off"), command("handoff", true, ""));
+        assert_eq!(
+            heard("Splash details slash paste"),
+            Spoken::ordinary("Splash details [[PASTE]]".to_string())
+        );
+    }
+
+    #[test]
+    fn fillers_before_slash_are_skipped() {
+        for transcript in [
+            "Um, slash compact.",
+            "uh slash compact",
+            "Um... uh, Slash compact.",
+            "Um – slash compact.",
+        ] {
+            assert_eq!(
+                heard(transcript),
+                command("compact", true, ""),
+                "{transcript}"
+            );
+        }
+        for transcript in ["Um, slash paste.", "Uh, splash paste."] {
+            assert_eq!(
+                heard(transcript),
+                Spoken::ordinary("[[PASTE]].".to_string()),
+                "{transcript}"
+            );
+        }
+        for transcript in [
+            "Um, we need to slash the price.",
+            "Uh huh, slash compact.",
+            "Um.",
+        ] {
+            assert_eq!(
+                heard(transcript),
+                Spoken::ordinary(transcript.to_string()),
+                "{transcript}"
+            );
+        }
     }
 
     #[test]
@@ -477,28 +569,35 @@ mod tests {
         ] {
             assert_eq!(heard(transcript), command(name, true, ""), "{transcript}");
         }
-        for transcript in [
-            "slash clean",
-            "slash clears",
-            "slash clearly",
-            "slash exits",
-            "slash quite",
-            "slash logouts",
+        for (transcript, name, rest) in [
+            ("slash clean", "clean", ""),
+            ("slash clears", "clears", ""),
+            ("slash clearly", "clearly", ""),
+            ("slash exits", "exits", ""),
+            ("slash quite", "quite", ""),
+            ("slash logouts", "logouts", ""),
+            ("Slash logs out", "logs", "out"),
         ] {
-            let found = heard(transcript).command.expect("slash comes first");
-            assert!(!found.is_clear, "{transcript}");
-            assert!(
-                !EXACT_ONLY.contains(&found.name.as_str()),
-                "{transcript}: {}",
-                found.name
+            assert_eq!(
+                heard(transcript),
+                command(name, false, rest),
+                "{transcript}"
             );
         }
+        // "clean" is close to "clear", so the closer "cleans" is not used either.
+        assert_eq!(
+            parse("slash clean", &known(&["clear", "cleans"])),
+            command("clean", false, "")
+        );
     }
 
     #[test]
     fn unknown_command_is_guessed_or_kept_but_never_clear() {
         for (transcript, name, rest) in [
             ("Slash costs by half.", "cost", "by half."),
+            ("Slash rename this session", "rename", "this session"),
+            ("Slash hello there", "hello", "there"),
+            ("Slash moral support", "moral", "support"),
             (
                 "Slash Zebra crossing the road.",
                 "zebra",
@@ -588,14 +687,21 @@ mod tests {
     }
 
     #[test]
-    fn a_command_line_has_no_line_breaks() {
-        let line = |spoken: &Spoken, text| spoken.line(text);
-        assert_eq!(line(&command("talk", true, ""), ""), "/talk");
+    fn a_command_or_a_paste_has_no_line_breaks() {
+        assert_eq!(command("talk", true, "").line(""), "/talk");
         assert_eq!(
-            line(&command("spec", true, ""), "The page:\n\n- one\n- two"),
+            command("spec", true, "").line("The page:\n\n- one\n- two"),
             "/spec The page: - one - two"
         );
-        assert_eq!(line(&Spoken::ordinary(String::new()), "a\nb"), "a\nb");
+        let marked = "Look:\r\n[[PASTE]].\n\n1. Explain it.\n2. Fix it.";
+        assert_eq!(
+            Spoken::ordinary(marked.to_string()).line(marked),
+            "Look: [[PASTE]]. 1. Explain it. 2. Fix it."
+        );
+        assert_eq!(
+            Spoken::ordinary(String::new()).line("a\n\nb  c"),
+            "a\n\nb  c"
+        );
     }
 
     #[test]

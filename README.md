@@ -350,12 +350,13 @@ The list is `custom_terms` under `[dictionary]` in the config file, and the Dict
 Start a dictation with "slash" to run a Claude Code command:
 
 - "Slash code review high" types `/code-review high`. Up to three words after the command are typed as heard; longer text is cleaned up like any dictation.
-- Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly.
-- If no command clearly matches, the closest name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
+- "Um" and "uh" before "slash" are ignored. "Splash" counts as "slash" only when nothing follows the command: "Splash details" types `/details`.
+- Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly, and never after "splash".
+- If no command clearly matches, a very similar name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
 
 Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`.
 
-These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too.
+These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces.
 
 ```bash
 voxforge commands   # List the known names and where each comes from
