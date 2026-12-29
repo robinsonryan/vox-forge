@@ -18,14 +18,14 @@ caps the result.
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| C1 | Calibration measures the full requested duration (2 s), not the pre-roll buffer; pre-roll still fills meanwhile | | | open |
-| C2 | Noise floor uses a low percentile (20th) of 50 ms windows so keypresses or a few words do not raise it | | | open |
-| C3 | Calibrated threshold = min(noise floor + margin, `audio.silence_threshold_max_db`), new config key, default -48.0; manual threshold is not capped | | | open |
-| C4 | One helper computes it for startup, recalibrate and config reload | | | open |
-| C5 | When the cap applies, log a warning and, on recalibrate, say in the notification that the room is loud and auto-stop may need the hotkey | | | open |
-| C6 | Every recording stop logs its reason (hotkey, silence, max length) with elapsed time, threshold, current level and silence length | | | open |
-| C7 | Calibration does not block the async runtime (no `std::thread::sleep` in async context) | | | open |
-| C8 | Old config files without the new key still load; README documents the key | | | open |
+| C1 | Calibration measures the full requested duration (2 s), not the pre-roll buffer; pre-roll still fills meanwhile | `CaptureState::{begin_calibration, push_idle, end_calibration}`, `AudioCapture::calibrate_noise_floor` in `src/audio/capture.rs` | `calibration_collects_full_duration_while_pre_roll_keeps_filling`, `calibration_is_bounded_and_off_after_it_ends` | done |
+| C2 | Noise floor uses a low percentile (20th) of 50 ms windows so keypresses or a few words do not raise it | `noise_floor_db` in `src/audio/capture.rs` | `noise_floor_ignores_loud_bursts`, `noise_floor_needs_audio` | done |
+| C3 | Calibrated threshold = min(noise floor + margin, `audio.silence_threshold_max_db`), new config key, default -48.0; manual threshold is not capped | `Calibration::new` in `src/audio/vad.rs`; `AudioConfig::silence_threshold_max_db` | `quiet_room_threshold_is_not_capped`, `loud_room_threshold_is_capped`, `threshold_exactly_at_the_maximum_is_not_reported_as_capped`; manual path by reading | done |
+| C4 | One helper computes it for startup, recalibrate and config reload | `calibrate` in `src/app.rs`, called from all three places | by reading (needs a microphone) | done |
+| C5 | When the cap applies, log a warning and, on recalibrate, say in the notification that the room is loud and auto-stop may need the hotkey | `calibrate` (warning), `recalibrated_message` (notification) in `src/app.rs` | `recalibrated_message_mentions_loud_room_only_when_capped`; log line by reading | done |
+| C6 | Every recording stop logs its reason (hotkey, silence, max length) with elapsed time, threshold, current level and silence length | `stop_reason` and the log line in `App::run_daemon`, `src/app.rs`; cancel is logged too | `stop_reason_names_only_events_that_end_a_recording`; log line by reading | done |
+| C7 | Calibration does not block the async runtime (no `std::thread::sleep` in async context) | `calibrate_noise_floor` is async and uses `tokio::time::sleep` | by reading (needs a microphone) | done |
+| C8 | Old config files without the new key still load; README documents the key | serde default in `src/config.rs`; `[audio]` example in `README.md` | `audio_config_without_threshold_max_loads_default` | done |
 | N1 | Non-goal: replacing volume detection with a speech-detection model | — | — | excluded |
 
 ## Ledger: word list

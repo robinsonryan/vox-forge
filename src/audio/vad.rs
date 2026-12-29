@@ -28,6 +28,27 @@ impl SharedThreshold {
     }
 }
 
+/// Silence threshold derived from a measured noise floor.
+pub struct Calibration {
+    pub noise_floor_db: f32,
+    pub threshold_db: f32,
+    /// Whether the room was loud enough that the maximum threshold applied.
+    pub capped: bool,
+}
+
+impl Calibration {
+    /// Threshold is `noise_floor_db + margin_db`, but never above `max_db`:
+    /// a higher threshold would mistake quiet speech for silence.
+    pub fn new(noise_floor_db: f32, margin_db: f32, max_db: f32) -> Self {
+        let uncapped = noise_floor_db + margin_db;
+        Self {
+            noise_floor_db,
+            threshold_db: uncapped.min(max_db),
+            capped: uncapped > max_db,
+        }
+    }
+}
+
 /// Voice Activity Detector using RMS energy.
 pub struct VoiceActivityDetector {
     threshold_db: SharedThreshold,
@@ -145,7 +166,7 @@ impl VoiceActivityDetector {
 
 /// Compute RMS (root mean square) of a sample slice.
 #[allow(clippy::cast_precision_loss)]
-fn compute_rms(samples: &[f32]) -> f32 {
+pub(super) fn compute_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
@@ -210,6 +231,30 @@ mod tests {
     #[test]
     fn db_of_negative_rms_is_floor() {
         assert_eq!(rms_to_db(-0.1), -100.0);
+    }
+
+    // ── Calibrated threshold tests ─────────────────────────────────
+
+    #[test]
+    fn quiet_room_threshold_is_not_capped() {
+        let cal = Calibration::new(-64.5, 10.0, -48.0);
+        assert_eq!(cal.threshold_db, -54.5);
+        assert!(!cal.capped);
+    }
+
+    #[test]
+    fn loud_room_threshold_is_capped() {
+        // The recalibration that cut recordings short: -44.4 + 10 = -34.4.
+        let cal = Calibration::new(-44.4, 10.0, -48.0);
+        assert_eq!(cal.threshold_db, -48.0);
+        assert!(cal.capped);
+    }
+
+    #[test]
+    fn threshold_exactly_at_the_maximum_is_not_reported_as_capped() {
+        let cal = Calibration::new(-58.0, 10.0, -48.0);
+        assert_eq!(cal.threshold_db, -48.0);
+        assert!(!cal.capped);
     }
 
     // ── VoiceActivityDetector tests ────────────────────────────────

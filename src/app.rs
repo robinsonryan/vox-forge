@@ -5,7 +5,9 @@
 
 use tokio::sync::mpsc;
 
-use crate::config::Config;
+use crate::audio::capture::AudioCapture;
+use crate::audio::vad::Calibration;
+use crate::config::{AudioConfig, Config};
 use crate::context::WindowDetector;
 use crate::corrections::CorrectionLog;
 use crate::error::Result;
@@ -25,6 +27,62 @@ pub enum DaemonCommand {
     Recalibrate,
     /// Reload config from disk and apply changes.
     ReloadConfig,
+}
+
+/// How long to sample ambient noise when calibrating.
+const CALIBRATION_MS: u64 = 2000;
+
+/// Measure ambient noise and derive the silence threshold from it.
+#[allow(clippy::cast_possible_truncation)]
+async fn calibrate(capture: &AudioCapture, audio: &AudioConfig) -> Calibration {
+    tracing::info!("Calibrating silence threshold ({CALIBRATION_MS}ms ambient sample)...");
+    let margin = audio.silence_margin_db as f32;
+    let max = audio.silence_threshold_max_db as f32;
+    let calibration = Calibration::new(
+        capture.calibrate_noise_floor(CALIBRATION_MS).await,
+        margin,
+        max,
+    );
+    tracing::info!(
+        "Noise floor: {:.1} dB, margin: {margin:.1} dB, threshold: {:.1} dB",
+        calibration.noise_floor_db,
+        calibration.threshold_db
+    );
+    if calibration.capped {
+        tracing::warn!(
+            "Room is loud: threshold limited to {max:.1} dB, recordings may need the hotkey to stop"
+        );
+    }
+    calibration
+}
+
+/// Notification text after a recalibration requested by the user.
+fn recalibrated_message(calibration: &Calibration) -> String {
+    let mut message = format!(
+        "Mic recalibrated: threshold {:.1} dB",
+        calibration.threshold_db
+    );
+    if calibration.capped {
+        message.push_str(". The room is loud, so you may need the hotkey to stop recording.");
+    }
+    message
+}
+
+/// Samples the VAD needs: its silence timeout plus 1 second of margin.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn vad_window_samples(audio: &AudioConfig, sample_rate: u32) -> usize {
+    ((audio.silence_timeout_s + 1.0) * f64::from(sample_rate)) as usize
+}
+
+/// Why `event` ends a recording, for the log; `None` if it does not.
+fn stop_reason(event: &DictationEvent) -> Option<&'static str> {
+    match event {
+        DictationEvent::HotkeyReleased | DictationEvent::HotkeyToggle => Some("hotkey"),
+        DictationEvent::SilenceTimeout => Some("silence"),
+        DictationEvent::MaxDurationReached => Some("max length"),
+        DictationEvent::CancelPressed => Some("cancel"),
+        _ => None,
+    }
 }
 
 /// Core application that runs the dictation pipeline.
@@ -75,7 +133,6 @@ impl App {
         mut daemon_cmd_rx: mpsc::UnboundedReceiver<DaemonCommand>,
         shutdown_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        use crate::audio::capture::AudioCapture;
         use crate::audio::vad::{SharedThreshold, VoiceActivityDetector};
         use crate::config::HotkeyMode;
 
@@ -89,14 +146,9 @@ impl App {
         // Determine silence threshold: auto-calibrate or use config value
         #[allow(clippy::cast_possible_truncation)]
         let silence_threshold_db = if self.config.audio.auto_silence_calibration {
-            tracing::info!("Calibrating silence threshold (2s ambient sample)...");
-            let noise_floor = audio_capture.calibrate_noise_floor(2000);
-            let margin = self.config.audio.silence_margin_db as f32;
-            let calibrated = noise_floor + margin;
-            tracing::info!(
-                "Noise floor: {noise_floor:.1} dB, margin: {margin:.1} dB, threshold: {calibrated:.1} dB"
-            );
-            calibrated
+            calibrate(&audio_capture, &self.config.audio)
+                .await
+                .threshold_db
         } else {
             self.config.audio.silence_threshold_db as f32
         };
@@ -169,21 +221,12 @@ impl App {
                                     tracing::warn!("Cannot recalibrate during active recording");
                                     continue;
                                 }
-                                tracing::info!(
-                                    "Recalibrating silence threshold (2s ambient sample)..."
-                                );
-                                let noise_floor = audio_capture.calibrate_noise_floor(2000);
-                                #[allow(clippy::cast_possible_truncation)]
-                                let margin = self.config.audio.silence_margin_db as f32;
-                                let calibrated = noise_floor + margin;
-                                shared_threshold.set(calibrated);
-                                tracing::info!(
-                                    "Recalibrated: noise floor={noise_floor:.1} dB, \
-                                     margin={margin:.1} dB, threshold={calibrated:.1} dB"
-                                );
+                                let calibration =
+                                    calibrate(&audio_capture, &self.config.audio).await;
+                                shared_threshold.set(calibration.threshold_db);
                                 crate::notify::notify(
                                     "VoxForge",
-                                    &format!("Mic recalibrated: threshold {calibrated:.1} dB"),
+                                    &recalibrated_message(&calibration),
                                 );
                             }
                             DaemonCommand::ReloadConfig => {
@@ -193,18 +236,12 @@ impl App {
                                         // Update threshold
                                         #[allow(clippy::cast_possible_truncation)]
                                         if new_config.audio.auto_silence_calibration {
-                                            // Re-calibrate with new margin
+                                            // Re-calibrate with new margin and maximum
                                             if recording.is_none() {
-                                                let noise_floor =
-                                                    audio_capture.calibrate_noise_floor(2000);
-                                                let margin =
-                                                    new_config.audio.silence_margin_db as f32;
-                                                let calibrated = noise_floor + margin;
-                                                shared_threshold.set(calibrated);
-                                                tracing::info!(
-                                                    "Re-calibrated threshold: \
-                                                     {calibrated:.1} dB"
-                                                );
+                                                let calibration =
+                                                    calibrate(&audio_capture, &new_config.audio)
+                                                        .await;
+                                                shared_threshold.set(calibration.threshold_db);
                                             }
                                         } else {
                                             shared_threshold
@@ -244,13 +281,10 @@ impl App {
 
                     // Check VAD if currently recording
                     if let Some((handle, start)) = &recording {
-                        // Only copy enough samples for the VAD's silence
-                        // timeout window plus 1 second of margin.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                        let vad_window_samples = ((self.config.audio.silence_timeout_s + 1.0)
-                            * f64::from(audio_capture.sample_rate()))
-                            as usize;
-                        let samples = handle.tail_samples(vad_window_samples);
+                        let samples = handle.tail_samples(vad_window_samples(
+                            &self.config.audio,
+                            audio_capture.sample_rate(),
+                        ));
                         let elapsed = start.elapsed();
                         let vad_result = vad.analyze(&samples, elapsed);
 
@@ -283,7 +317,30 @@ impl App {
             };
 
             if let Some(event) = event {
+                let reason = stop_reason(&event);
                 let command = self.state_machine.handle_event(event);
+
+                // The command tells a real stop from an ignored event or a start.
+                if matches!(
+                    command,
+                    DictationCommand::StopRecording | DictationCommand::Notify { .. }
+                ) && let (Some(reason), Some((handle, start))) = (reason, &recording)
+                {
+                    let elapsed = start.elapsed();
+                    let samples = handle.tail_samples(vad_window_samples(
+                        &self.config.audio,
+                        audio_capture.sample_rate(),
+                    ));
+                    let vad_result = vad.analyze(&samples, elapsed);
+                    tracing::info!(
+                        "[recording] Stop reason: {reason}, elapsed: {:.1}s, \
+                         threshold: {:.1} dB, level: {:.1} dB, silence: {:.1}s",
+                        elapsed.as_secs_f32(),
+                        shared_threshold.get(),
+                        vad_result.current_db,
+                        vad_result.silence_duration.as_secs_f32(),
+                    );
+                }
 
                 match command {
                     DictationCommand::StartRecording => {
@@ -534,6 +591,33 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_reason_names_only_events_that_end_a_recording() {
+        assert_eq!(stop_reason(&DictationEvent::HotkeyReleased), Some("hotkey"));
+        assert_eq!(stop_reason(&DictationEvent::HotkeyToggle), Some("hotkey"));
+        assert_eq!(
+            stop_reason(&DictationEvent::SilenceTimeout),
+            Some("silence")
+        );
+        assert_eq!(
+            stop_reason(&DictationEvent::MaxDurationReached),
+            Some("max length")
+        );
+        assert_eq!(stop_reason(&DictationEvent::CancelPressed), Some("cancel"));
+        assert_eq!(stop_reason(&DictationEvent::HotkeyPressed), None);
+    }
+
+    #[test]
+    fn recalibrated_message_mentions_loud_room_only_when_capped() {
+        let quiet = recalibrated_message(&Calibration::new(-64.5, 10.0, -48.0));
+        assert_eq!(quiet, "Mic recalibrated: threshold -54.5 dB");
+
+        let loud = recalibrated_message(&Calibration::new(-44.4, 10.0, -48.0));
+        assert!(loud.contains("-48.0 dB"));
+        assert!(loud.contains("room is loud"));
+        assert!(loud.contains("hotkey"));
+    }
 
     #[test]
     #[allow(clippy::type_complexity)]

@@ -28,6 +28,67 @@ struct CaptureState {
     recording_buf: Vec<f32>,
     /// Whether we are currently recording.
     is_recording: bool,
+    /// Ambient sample being collected; `None` unless calibrating.
+    calibration: Option<CalibrationSample>,
+}
+
+/// Ambient audio collected for calibration, up to `target` samples.
+struct CalibrationSample {
+    samples: Vec<f32>,
+    target: usize,
+}
+
+impl CaptureState {
+    /// Feed samples captured while not recording.
+    fn push_idle(&mut self, data: &[f32]) {
+        for &sample in data {
+            if self.pre_roll.len() >= self.pre_roll_capacity {
+                self.pre_roll.pop_front();
+            }
+            self.pre_roll.push_back(sample);
+        }
+        if let Some(cal) = &mut self.calibration {
+            let wanted = cal.target.saturating_sub(cal.samples.len());
+            cal.samples
+                .extend_from_slice(&data[..wanted.min(data.len())]);
+        }
+    }
+
+    fn begin_calibration(&mut self, target: usize) {
+        self.calibration = Some(CalibrationSample {
+            samples: Vec::with_capacity(target),
+            target,
+        });
+    }
+
+    /// Stop collecting and return the calibration sample.
+    fn end_calibration(&mut self) -> Vec<f32> {
+        self.calibration
+            .take()
+            .map(|cal| cal.samples)
+            .unwrap_or_default()
+    }
+}
+
+/// Noise floor assumed when calibration captured no usable audio.
+const FALLBACK_NOISE_FLOOR_DB: f32 = -40.0;
+
+/// Percentile of window levels taken as the noise floor. Low, so keypresses
+/// or a few words during the sample do not raise it.
+const NOISE_FLOOR_PERCENTILE: usize = 20;
+
+/// Noise floor of `samples` in dB, or `None` if there is too little audio.
+fn noise_floor_db(samples: &[f32], sample_rate: u32) -> Option<f32> {
+    let window_size = (sample_rate as usize * 50) / 1000;
+    let mut window_dbs: Vec<f32> = samples
+        .chunks(window_size)
+        .filter(|chunk| chunk.len() >= window_size / 2)
+        .map(|chunk| super::amplitude_to_db(super::vad::compute_rms(chunk)))
+        .collect();
+    window_dbs.sort_by(f32::total_cmp);
+
+    let last = window_dbs.len().checked_sub(1)?;
+    Some(window_dbs[last * NOISE_FLOOR_PERCENTILE / 100])
 }
 
 /// Audio capture manager with always-on pre-roll buffer.
@@ -79,6 +140,7 @@ impl AudioCapture {
             pre_roll_capacity,
             recording_buf: Vec::new(),
             is_recording: false,
+            calibration: None,
         }));
 
         let recording_flag = Arc::new(AtomicBool::new(false));
@@ -107,14 +169,9 @@ impl AudioCapture {
                             s.recording_buf.extend_from_slice(data);
                         }
                     } else {
-                        // Idle mode: feed circular pre-roll buffer
+                        // Idle mode: feed pre-roll (and calibration, if running)
                         if let Ok(mut s) = state_clone.lock() {
-                            for &sample in data {
-                                if s.pre_roll.len() >= s.pre_roll_capacity {
-                                    s.pre_roll.pop_front();
-                                }
-                                s.pre_roll.push_back(sample);
-                            }
+                            s.push_idle(data);
                         }
                     }
                 },
@@ -140,45 +197,29 @@ impl AudioCapture {
         })
     }
 
-    /// Measure the ambient noise floor by sampling the pre-roll buffer.
+    /// Measure the ambient noise floor in dB over the next `duration_ms`.
     ///
-    /// Waits for `duration_ms` to let the buffer fill, then computes the RMS
-    /// energy in dB. Returns the noise floor level.
-    pub fn calibrate_noise_floor(&self, duration_ms: u64) -> f32 {
-        // Wait for the buffer to accumulate ambient noise
-        std::thread::sleep(std::time::Duration::from_millis(duration_ms));
+    /// Waits without blocking the async runtime while the stream callback
+    /// collects the sample; the pre-roll buffer keeps filling as normal.
+    pub async fn calibrate_noise_floor(&self, duration_ms: u64) -> f32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let sample_count = (u64::from(self.native_sample_rate) * duration_ms / 1000) as usize;
+        if let Ok(mut s) = self.state.lock() {
+            s.begin_calibration(sample_count);
+        }
 
-        let samples: Vec<f32> = self
+        tokio::time::sleep(std::time::Duration::from_millis(duration_ms)).await;
+
+        let samples = self
             .state
             .lock()
-            .map(|s| s.pre_roll.iter().copied().collect())
+            .map(|mut s| s.end_calibration())
             .unwrap_or_default();
 
-        if samples.is_empty() {
-            tracing::warn!("No audio samples captured during calibration");
-            return -40.0;
-        }
-
-        // Compute RMS in 50ms windows and take the median to ignore transient spikes
-        let window_size = (self.native_sample_rate as usize * 50) / 1000;
-        let mut window_dbs: Vec<f32> = samples
-            .chunks(window_size)
-            .filter(|chunk| chunk.len() >= window_size / 2)
-            .map(|chunk| {
-                let sum_sq: f32 = chunk.iter().map(|s| s * s).sum();
-                #[allow(clippy::cast_precision_loss)]
-                let rms = (sum_sq / chunk.len() as f32).sqrt();
-                super::amplitude_to_db(rms)
-            })
-            .collect();
-
-        if window_dbs.is_empty() {
-            tracing::warn!("Not enough audio for calibration");
-            return -40.0;
-        }
-
-        window_dbs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        window_dbs[window_dbs.len() / 2]
+        noise_floor_db(&samples, self.native_sample_rate).unwrap_or_else(|| {
+            tracing::warn!("Not enough audio captured during calibration");
+            FALLBACK_NOISE_FLOOR_DB
+        })
     }
 
     /// List available audio input devices.
@@ -375,6 +416,77 @@ fn resample(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── noise floor calibration tests ──────────────────────────────
+
+    const RATE: u32 = 16_000;
+
+    /// `ms` of a constant signal whose RMS level is `db`.
+    fn level(db: f32, ms: usize) -> Vec<f32> {
+        vec![10.0_f32.powf(db / 20.0); RATE as usize * ms / 1000]
+    }
+
+    fn capture_state(pre_roll_capacity: usize) -> CaptureState {
+        CaptureState {
+            pre_roll: VecDeque::new(),
+            pre_roll_capacity,
+            recording_buf: Vec::new(),
+            is_recording: false,
+            calibration: None,
+        }
+    }
+
+    #[test]
+    fn noise_floor_ignores_loud_bursts() {
+        // 900 ms is under half of the 2 s sample; 1400 ms would defeat a median.
+        for burst_ms in [900, 1400] {
+            let mut samples = level(-64.5, 300);
+            samples.extend(level(-20.0, burst_ms));
+            samples.extend(level(-64.5, 1700 - burst_ms));
+            let floor = noise_floor_db(&samples, RATE).expect("enough audio");
+            assert!(
+                (floor - (-64.5)).abs() < 0.1,
+                "{burst_ms} ms burst raised the floor to {floor}"
+            );
+        }
+    }
+
+    #[test]
+    fn noise_floor_needs_audio() {
+        assert_eq!(noise_floor_db(&[], RATE), None);
+        assert_eq!(noise_floor_db(&level(-60.0, 10), RATE), None);
+    }
+
+    #[test]
+    fn calibration_collects_full_duration_while_pre_roll_keeps_filling() {
+        let mut state = capture_state(level(0.0, 500).len());
+        state.begin_calibration(level(0.0, 2000).len());
+
+        // The first 1.5 s falls outside what the 500 ms pre-roll can hold.
+        for chunk in level(-60.0, 1500).chunks(512) {
+            state.push_idle(chunk);
+        }
+        for chunk in level(-30.0, 500).chunks(512) {
+            state.push_idle(chunk);
+        }
+
+        assert_eq!(state.pre_roll.len(), level(0.0, 500).len());
+        let samples = state.end_calibration();
+        assert_eq!(samples.len(), level(0.0, 2000).len());
+        assert!((samples[0] - level(-60.0, 1)[0]).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn calibration_is_bounded_and_off_after_it_ends() {
+        let mut state = capture_state(10);
+        state.begin_calibration(100);
+        state.push_idle(&[0.1; 250]);
+        assert_eq!(state.end_calibration().len(), 100);
+
+        state.push_idle(&[0.1; 250]);
+        assert!(state.calibration.is_none());
+        assert_eq!(state.end_calibration(), Vec::<f32>::new());
+    }
 
     // ── resample tests ─────────────────────────────────────────────
 

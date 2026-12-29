@@ -262,6 +262,8 @@ mode = "push_to_talk"  # or "toggle"
 silence_timeout_s = 3.0
 silence_margin_db = 10.0        # dB above noise floor for silence threshold
 auto_silence_calibration = true # auto-detect noise floor on startup
+silence_threshold_max_db = -48.0 # upper limit for the auto-detected threshold; in a room
+                                # louder than this, stop with the hotkey
 pre_roll_ms = 500               # capture audio before hotkey press
 max_recording_s = 120
 
@@ -408,7 +410,7 @@ src/
 - The GUI communicates with the daemon via channels, never calling async directly
 - Audio stays local; only text is sent to cloud APIs
 - Microphone runs continuously with a circular pre-roll buffer so speech before the hotkey press is captured
-- Silence threshold auto-calibrates from ambient noise on startup
+- Silence threshold auto-calibrates from a 2 s ambient sample on startup, limited by `silence_threshold_max_db` so a loud room cannot cut speech off
 - vLLM-based STT providers are managed as sidecar child processes with health-check polling
 
 ## Development
