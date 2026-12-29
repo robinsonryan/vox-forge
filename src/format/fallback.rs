@@ -11,9 +11,9 @@ use std::sync::LazyLock;
 /// Applies basic cleanup when the cloud API is unavailable:
 /// 1. Remove common filler words
 /// 2. Collapse multiple spaces
-/// 3. Capitalize first character
+/// 3. Capitalize first character, unless the first word is one of `terms`
 /// 4. Ensure terminal punctuation
-pub fn format_fallback(text: &str) -> String {
+pub fn format_fallback(text: &str, terms: &[String]) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -29,8 +29,10 @@ pub fn format_fallback(text: &str) -> String {
     // 3. Trim
     result = result.trim().to_string();
 
-    // 4. Capitalize first character
-    result = capitalize_first(&result);
+    // 4. Capitalize first character, but keep a term's own spelling
+    if !starts_with_term(&result, terms) {
+        result = capitalize_first(&result);
+    }
 
     // 5. Add period if no terminal punctuation
     result = ensure_terminal_punctuation(&result);
@@ -51,6 +53,14 @@ fn remove_fillers(text: &str) -> String {
 
 fn collapse_spaces(text: &str) -> String {
     MULTI_SPACE.replace_all(text, " ").to_string()
+}
+
+/// Whether the first word, trailing punctuation aside, is spelled as a term.
+fn starts_with_term(text: &str, terms: &[String]) -> bool {
+    text.split_whitespace().next().is_some_and(|word| {
+        let bare = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+        terms.iter().any(|term| [word, bare].contains(&term.trim()))
+    })
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -84,6 +94,10 @@ fn ensure_terminal_punctuation(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn format_fallback(text: &str) -> String {
+        super::format_fallback(text, &[])
+    }
+
     // ── format_fallback integration tests ──────────────────────────
 
     #[test]
@@ -114,6 +128,21 @@ mod tests {
     #[test]
     fn already_capitalized_text_unchanged() {
         assert_eq!(format_fallback("Hello world"), "Hello world.");
+    }
+
+    #[test]
+    fn leading_term_keeps_its_lowercase_spelling() {
+        let terms = ["ddev".to_string(), "tmux".to_string(), "C#".to_string()];
+        for (text, expected) in [
+            ("ddev restart", "ddev restart."),
+            ("um tmux, then vim", "tmux, then vim."),
+            ("ddev", "ddev."),
+            ("ddevs restart", "Ddevs restart."),
+            ("ddev-like tools", "Ddev-like tools."),
+            ("restart ddev", "Restart ddev."),
+        ] {
+            assert_eq!(super::format_fallback(text, &terms), expected);
+        }
     }
 
     // ── filler removal tests ───────────────────────────────────────

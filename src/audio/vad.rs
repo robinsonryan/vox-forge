@@ -28,9 +28,13 @@ impl SharedThreshold {
     }
 }
 
+/// Noise floor assumed when calibration heard no audio.
+const FALLBACK_NOISE_FLOOR_DB: f32 = -40.0;
+
 /// Silence threshold derived from a measured noise floor.
 pub struct Calibration {
-    pub noise_floor_db: f32,
+    /// `None` when the microphone delivered no audio to measure.
+    pub noise_floor_db: Option<f32>,
     pub threshold_db: f32,
     /// Whether the room was loud enough that the maximum threshold applied.
     pub capped: bool,
@@ -39,12 +43,12 @@ pub struct Calibration {
 impl Calibration {
     /// Threshold is `noise_floor_db + margin_db`, but never above `max_db`:
     /// a higher threshold would mistake quiet speech for silence.
-    pub fn new(noise_floor_db: f32, margin_db: f32, max_db: f32) -> Self {
-        let uncapped = noise_floor_db + margin_db;
+    pub fn new(noise_floor_db: Option<f32>, margin_db: f32, max_db: f32) -> Self {
+        let uncapped = noise_floor_db.unwrap_or(FALLBACK_NOISE_FLOOR_DB) + margin_db;
         Self {
             noise_floor_db,
             threshold_db: uncapped.min(max_db),
-            capped: uncapped > max_db,
+            capped: noise_floor_db.is_some() && uncapped > max_db,
         }
     }
 }
@@ -237,7 +241,7 @@ mod tests {
 
     #[test]
     fn quiet_room_threshold_is_not_capped() {
-        let cal = Calibration::new(-64.5, 10.0, -48.0);
+        let cal = Calibration::new(Some(-64.5), 10.0, -48.0);
         assert_eq!(cal.threshold_db, -54.5);
         assert!(!cal.capped);
     }
@@ -245,14 +249,21 @@ mod tests {
     #[test]
     fn loud_room_threshold_is_capped() {
         // The recalibration that cut recordings short: -44.4 + 10 = -34.4.
-        let cal = Calibration::new(-44.4, 10.0, -48.0);
+        let cal = Calibration::new(Some(-44.4), 10.0, -48.0);
         assert_eq!(cal.threshold_db, -48.0);
         assert!(cal.capped);
     }
 
     #[test]
     fn threshold_exactly_at_the_maximum_is_not_reported_as_capped() {
-        let cal = Calibration::new(-58.0, 10.0, -48.0);
+        let cal = Calibration::new(Some(-58.0), 10.0, -48.0);
+        assert_eq!(cal.threshold_db, -48.0);
+        assert!(!cal.capped);
+    }
+
+    #[test]
+    fn no_audio_threshold_is_limited_but_not_reported_as_a_loud_room() {
+        let cal = Calibration::new(None, 10.0, -48.0);
         assert_eq!(cal.threshold_db, -48.0);
         assert!(!cal.capped);
     }

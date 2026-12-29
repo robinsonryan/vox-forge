@@ -621,7 +621,8 @@ fn handle_test_action(action: TestAction, config: &config::Config) -> Result<()>
             println!("Exec:   {}", ctx.executable);
         }
         TestAction::Format { text } => {
-            let fallback = format::fallback::format_fallback(&text);
+            let fallback =
+                format::fallback::format_fallback(&text, &config.dictionary.custom_terms);
             println!("Input:    {text}");
             println!("Fallback: {fallback}");
         }

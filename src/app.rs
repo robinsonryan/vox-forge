@@ -43,11 +43,14 @@ async fn calibrate(capture: &AudioCapture, audio: &AudioConfig) -> Calibration {
         margin,
         max,
     );
-    tracing::info!(
-        "Noise floor: {:.1} dB, margin: {margin:.1} dB, threshold: {:.1} dB",
-        calibration.noise_floor_db,
-        calibration.threshold_db
-    );
+    let threshold = calibration.threshold_db;
+    if let Some(floor) = calibration.noise_floor_db {
+        tracing::info!(
+            "Noise floor: {floor:.1} dB, margin: {margin:.1} dB, threshold: {threshold:.1} dB"
+        );
+    } else {
+        tracing::warn!("No audio from the microphone: threshold set to {threshold:.1} dB");
+    }
     if calibration.capped {
         tracing::warn!(
             "Room is loud: threshold limited to {max:.1} dB, recordings may need the hotkey to stop"
@@ -56,8 +59,26 @@ async fn calibrate(capture: &AudioCapture, audio: &AudioConfig) -> Calibration {
     calibration
 }
 
+/// Threshold after a config reload when the room is not measured again: the
+/// manual value, or the `current` one limited to the new maximum.
+#[allow(clippy::cast_possible_truncation)]
+fn unmeasured_threshold(audio: &AudioConfig, current: f32) -> f32 {
+    if audio.auto_silence_calibration {
+        current.min(audio.silence_threshold_max_db as f32)
+    } else {
+        audio.silence_threshold_db as f32
+    }
+}
+
 /// Notification text after a recalibration requested by the user.
 fn recalibrated_message(calibration: &Calibration) -> String {
+    if calibration.noise_floor_db.is_none() {
+        return format!(
+            "No audio from the microphone. Check that it is connected and not muted. \
+             Threshold: {:.1} dB",
+            calibration.threshold_db
+        );
+    }
     let mut message = format!(
         "Mic recalibrated: threshold {:.1} dB",
         calibration.threshold_db
@@ -254,24 +275,22 @@ impl App {
                                 match crate::config::Config::load() {
                                     Ok(new_config) => {
                                         tracing::info!("Config reloaded from disk");
-                                        // Update threshold
-                                        #[allow(clippy::cast_possible_truncation)]
-                                        if new_config.audio.auto_silence_calibration {
-                                            // Re-calibrate with new margin and maximum
-                                            if recording.is_none() {
-                                                let calibration =
-                                                    calibrate(&audio_capture, &new_config.audio)
-                                                        .await;
-                                                shared_threshold.set(calibration.threshold_db);
-                                            }
-                                        } else {
-                                            shared_threshold
-                                                .set(new_config.audio.silence_threshold_db as f32);
-                                            tracing::info!(
-                                                "Manual threshold: {:.1} dB",
-                                                new_config.audio.silence_threshold_db
-                                            );
-                                        }
+                                        let threshold_db =
+                                            if new_config.audio.auto_silence_calibration
+                                                && recording.is_none()
+                                            {
+                                                // Re-calibrate with new margin and maximum
+                                                calibrate(&audio_capture, &new_config.audio)
+                                                    .await
+                                                    .threshold_db
+                                            } else {
+                                                unmeasured_threshold(
+                                                    &new_config.audio,
+                                                    shared_threshold.get(),
+                                                )
+                                            };
+                                        shared_threshold.set(threshold_db);
+                                        tracing::info!("Silence threshold: {threshold_db:.1} dB");
                                         // Rebuild VAD if silence timeout changed
                                         #[allow(clippy::cast_possible_truncation)]
                                         if (new_config.audio.silence_timeout_s
@@ -550,7 +569,10 @@ impl App {
         context: &crate::context::AppContext,
     ) -> String {
         if *mode == FormattingMode::Raw {
-            let result = crate::format::fallback::format_fallback(transcript);
+            let result = crate::format::fallback::format_fallback(
+                transcript,
+                &self.config.dictionary.custom_terms,
+            );
             tracing::info!("[formatted] (fallback) \"{result}\"");
             return result;
         }
@@ -584,7 +606,10 @@ impl App {
                 Ok(Err(e)) => {
                     tracing::warn!("[warning] LLM failed: {e}");
                     tracing::info!("[formatted] (fallback)");
-                    crate::format::fallback::format_fallback(transcript)
+                    crate::format::fallback::format_fallback(
+                        transcript,
+                        &self.config.dictionary.custom_terms,
+                    )
                 }
                 Err(_) => {
                     tracing::warn!(
@@ -592,11 +617,17 @@ impl App {
                         self.config.formatting.timeout_ms
                     );
                     tracing::info!("[formatted] (fallback)");
-                    crate::format::fallback::format_fallback(transcript)
+                    crate::format::fallback::format_fallback(
+                        transcript,
+                        &self.config.dictionary.custom_terms,
+                    )
                 }
             }
         } else {
-            let result = crate::format::fallback::format_fallback(transcript);
+            let result = crate::format::fallback::format_fallback(
+                transcript,
+                &self.config.dictionary.custom_terms,
+            );
             tracing::info!("[formatted] (fallback) \"{result}\"");
             result
         }
@@ -627,7 +658,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::providers::llm::FormattingResult;
+    use crate::providers::stt::{ModelInfo, ProviderHealth, TranscriptionResult};
 
     #[test]
     fn stop_reason_names_only_events_that_end_a_recording() {
@@ -647,13 +682,169 @@ mod tests {
 
     #[test]
     fn recalibrated_message_mentions_loud_room_only_when_capped() {
-        let quiet = recalibrated_message(&Calibration::new(-64.5, 10.0, -48.0));
+        let quiet = recalibrated_message(&Calibration::new(Some(-64.5), 10.0, -48.0));
         assert_eq!(quiet, "Mic recalibrated: threshold -54.5 dB");
 
-        let loud = recalibrated_message(&Calibration::new(-44.4, 10.0, -48.0));
+        let loud = recalibrated_message(&Calibration::new(Some(-44.4), 10.0, -48.0));
         assert!(loud.contains("-48.0 dB"));
         assert!(loud.contains("room is loud"));
         assert!(loud.contains("hotkey"));
+    }
+
+    #[test]
+    fn recalibrated_message_reports_a_microphone_without_audio() {
+        let message = recalibrated_message(&Calibration::new(None, 10.0, -48.0));
+        assert!(message.contains("No audio from the microphone"));
+        assert!(message.contains("-48.0 dB"));
+        assert!(!message.contains("loud"));
+    }
+
+    #[test]
+    fn reload_during_a_recording_limits_the_threshold_to_the_new_maximum() {
+        let mut audio = AudioConfig {
+            auto_silence_calibration: true,
+            silence_threshold_max_db: -48.0,
+            silence_threshold_db: -35.0,
+            ..AudioConfig::default()
+        };
+        assert!((unmeasured_threshold(&audio, -30.0) - (-48.0)).abs() < f32::EPSILON);
+        assert!((unmeasured_threshold(&audio, -54.5) - (-54.5)).abs() < f32::EPSILON);
+
+        audio.auto_silence_calibration = false;
+        assert!((unmeasured_threshold(&audio, -54.5) - (-35.0)).abs() < f32::EPSILON);
+    }
+
+    /// Speech engine that always hears `0`.
+    struct StubStt(&'static str);
+
+    #[async_trait::async_trait]
+    impl SttProvider for StubStt {
+        async fn transcribe(&self, _audio: &[f32], _rate: u32) -> Result<TranscriptionResult> {
+            Ok(TranscriptionResult {
+                text: self.0.to_string(),
+                language_detected: None,
+                duration_ms: 0,
+                audio_duration_ms: 0,
+            })
+        }
+        fn display_name(&self) -> &'static str {
+            "stub"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn requires_api_key(&self) -> bool {
+            false
+        }
+        async fn health_check(&self) -> Result<ProviderHealth> {
+            Ok(ProviderHealth {
+                ready: true,
+                message: String::new(),
+            })
+        }
+        fn available_models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+    }
+
+    /// LLM that records what it was sent and echoes it, or fails.
+    struct StubLlm {
+        sent: Arc<Mutex<Vec<String>>>,
+        fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for StubLlm {
+        async fn format(&self, _prompt: &str, transcript: &str) -> Result<FormattingResult> {
+            self.sent
+                .lock()
+                .expect("not poisoned")
+                .push(transcript.to_string());
+            if self.fails {
+                return Err(crate::error::Error::Dictionary("stub failure".to_string()));
+            }
+            Ok(FormattingResult {
+                text: transcript.to_string(),
+                duration_ms: 0,
+                tokens_used: None,
+                cost_estimate: None,
+            })
+        }
+        fn display_name(&self) -> &'static str {
+            "stub"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn requires_api_key(&self) -> bool {
+            false
+        }
+        async fn health_check(&self) -> Result<ProviderHealth> {
+            Ok(ProviderHealth {
+                ready: true,
+                message: String::new(),
+            })
+        }
+        fn available_models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+    }
+
+    /// An app with `ddev` in its word list, and what its LLM is sent.
+    fn stub_app(heard: &'static str, llm_fails: bool) -> (App, Arc<Mutex<Vec<String>>>) {
+        let mut config = Config::default();
+        config.dictionary.custom_terms = vec!["ddev".to_string()];
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let llm = StubLlm {
+            sent: Arc::clone(&sent),
+            fails: llm_fails,
+        };
+        let app = App::new(
+            config,
+            Box::new(StubStt(heard)),
+            Box::new(llm),
+            Box::new(crate::context::FallbackDetector),
+            TypingOutput::new(0, false, 0, Vec::new()),
+            CorrectionLog::new(std::path::PathBuf::from("/nonexistent/corrections.jsonl")),
+            None,
+        );
+        (app, sent)
+    }
+
+    #[tokio::test]
+    async fn transcribe_applies_the_word_list() {
+        let (mut app, _) = stub_app("restart D dev now", false);
+        let audio = crate::audio::capture::AudioBuffer {
+            samples: Vec::new(),
+            sample_rate: 16_000,
+            duration_ms: 0,
+        };
+        let text = app.transcribe(&audio).await;
+        assert_eq!(text.as_deref(), Some("restart ddev now"));
+    }
+
+    #[tokio::test]
+    async fn format_transcript_wraps_the_request_and_unwraps_the_reply() {
+        let (app, sent) = stub_app("", false);
+        let context = crate::context::AppContext::unknown();
+        let text = app
+            .format_transcript("Should I restart it?", &FormattingMode::Standard, &context)
+            .await;
+        assert_eq!(text, "Should I restart it?");
+        assert_eq!(
+            *sent.lock().expect("not poisoned"),
+            ["<transcript>\nShould I restart it?\n</transcript>"]
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_paths_keep_a_leading_term_lowercase() {
+        let (app, _) = stub_app("", true);
+        let context = crate::context::AppContext::unknown();
+        for mode in [FormattingMode::Raw, FormattingMode::Standard] {
+            let text = app.format_transcript("ddev restart", &mode, &context).await;
+            assert_eq!(text, "ddev restart.", "{mode:?}");
+        }
     }
 
     #[test]

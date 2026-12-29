@@ -70,20 +70,22 @@ impl CaptureState {
     }
 }
 
-/// Noise floor assumed when calibration captured no usable audio.
-const FALLBACK_NOISE_FLOOR_DB: f32 = -40.0;
-
 /// Percentile of window levels taken as the noise floor. Low, so keypresses
 /// or a few words during the sample do not raise it.
 const NOISE_FLOOR_PERCENTILE: usize = 20;
 
 /// Noise floor of `samples` in dB, or `None` if there is too little audio.
+///
+/// All-zero windows are left out: they come from a stream that is still
+/// starting or a muted microphone, not from the room.
 fn noise_floor_db(samples: &[f32], sample_rate: u32) -> Option<f32> {
     let window_size = (sample_rate as usize * 50) / 1000;
     let mut window_dbs: Vec<f32> = samples
         .chunks(window_size)
         .filter(|chunk| chunk.len() >= window_size / 2)
-        .map(|chunk| super::amplitude_to_db(super::vad::compute_rms(chunk)))
+        .map(super::vad::compute_rms)
+        .filter(|&rms| rms > 0.0)
+        .map(super::amplitude_to_db)
         .collect();
     window_dbs.sort_by(f32::total_cmp);
 
@@ -197,11 +199,12 @@ impl AudioCapture {
         })
     }
 
-    /// Measure the ambient noise floor in dB over the next `duration_ms`.
+    /// Measure the ambient noise floor in dB over the next `duration_ms`;
+    /// `None` if the microphone delivered no audio.
     ///
     /// Waits without blocking the async runtime while the stream callback
     /// collects the sample; the pre-roll buffer keeps filling as normal.
-    pub async fn calibrate_noise_floor(&self, duration_ms: u64) -> f32 {
+    pub async fn calibrate_noise_floor(&self, duration_ms: u64) -> Option<f32> {
         #[allow(clippy::cast_possible_truncation)]
         let sample_count = (u64::from(self.native_sample_rate) * duration_ms / 1000) as usize;
         if let Ok(mut s) = self.state.lock() {
@@ -216,10 +219,7 @@ impl AudioCapture {
             .map(|mut s| s.end_calibration())
             .unwrap_or_default();
 
-        noise_floor_db(&samples, self.native_sample_rate).unwrap_or_else(|| {
-            tracing::warn!("Not enough audio captured during calibration");
-            FALLBACK_NOISE_FLOOR_DB
-        })
+        noise_floor_db(&samples, self.native_sample_rate)
     }
 
     /// List available audio input devices.
@@ -455,6 +455,25 @@ mod tests {
     fn noise_floor_needs_audio() {
         assert_eq!(noise_floor_db(&[], RATE), None);
         assert_eq!(noise_floor_db(&level(-60.0, 10), RATE), None);
+    }
+
+    #[test]
+    fn noise_floor_leaves_out_digital_silence() {
+        // A stream that delivers zeros until the device is running.
+        for zeros_ms in [400, 1500] {
+            let mut samples = vec![0.0; RATE as usize * zeros_ms / 1000];
+            samples.extend(level(-64.5, 2000 - zeros_ms));
+            let floor = noise_floor_db(&samples, RATE).expect("enough audio");
+            assert!(
+                (floor - (-64.5)).abs() < 0.1,
+                "{zeros_ms} ms of zeros lowered the floor to {floor}"
+            );
+        }
+    }
+
+    #[test]
+    fn noise_floor_of_a_muted_microphone_is_none() {
+        assert_eq!(noise_floor_db(&vec![0.0; RATE as usize * 2], RATE), None);
     }
 
     #[test]
