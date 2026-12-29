@@ -96,3 +96,15 @@ Accepted cost: "slash cost by half" mid-sentence becomes "/cost by half".
   the end of a short argument that ends in a command ("Slash talk slash wait, what?").
 - Text of commands and pastes alone skips the LLM, as text of pastes alone already did.
 
+### Rulings after the follow-up review (2026-12-29)
+
+- "slash name" stays as spoken words where it is part of a path: the word next to it is "dot" or
+  "tilde", or it is chained to another "slash" that is neither a known command nor "paste"
+  ("src slash config slash app dot rs"). Everywhere else an exact name is still a command, so
+  "import slash export" may come out as "import /export": accepted, commands come first.
+- The reply check accepts a command the LLM joined to the word before it ("src/config"), so a
+  joined path no longer throws away the cleanup.
+- An inline command does not reach across ".", "?", "!", "," or a line break after "slash". The
+  leading command keeps today's rule.
+- When the paste shortcut cannot be pressed, text for a `clipboard_apps` app is typed instead.
+
