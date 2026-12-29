@@ -770,6 +770,15 @@ impl Config {
 
 // ─── Tests ───────────────────────────────────────────────────────────
 
+/// Held by every test that sets or clears an API-key variable: the environment
+/// is shared by the whole test process, and tests run in parallel.
+#[cfg(test)]
+pub(crate) fn env_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 #[allow(clippy::float_cmp)] // exact sentinel/default values are intended
 mod tests {
@@ -874,6 +883,7 @@ log_level = "debug"
 
     #[test]
     fn effective_anthropic_key_prefers_env() {
+        let _env = crate::config::env_test_lock();
         let config = Config::default();
         // SAFETY: Test-only env var manipulation; tests run serially with --test-threads=1
         // or this test is self-contained with its own unique key name concern.
@@ -893,6 +903,7 @@ log_level = "debug"
 
     #[test]
     fn effective_openai_key_prefers_env() {
+        let _env = crate::config::env_test_lock();
         let config = Config::default();
         // SAFETY: Test-only env var manipulation.
         unsafe {
@@ -911,6 +922,7 @@ log_level = "debug"
 
     #[test]
     fn effective_key_falls_back_to_config() {
+        let _env = crate::config::env_test_lock();
         // SAFETY: Test-only env var manipulation.
         unsafe {
             std::env::remove_var("ANTHROPIC_API_KEY");
@@ -922,6 +934,7 @@ log_level = "debug"
 
     #[test]
     fn has_key_methods() {
+        let _env = crate::config::env_test_lock();
         // SAFETY: Test-only env var manipulation.
         unsafe {
             std::env::remove_var("ANTHROPIC_API_KEY");

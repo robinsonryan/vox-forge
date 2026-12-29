@@ -124,6 +124,7 @@ mod tests {
 
     #[test]
     fn create_stt_openai_whisper_requires_key() {
+        let _env = crate::config::env_test_lock();
         // SAFETY: Test-only env var manipulation.
         unsafe {
             std::env::remove_var("OPENAI_API_KEY");
@@ -156,6 +157,7 @@ mod tests {
 
     #[test]
     fn create_llm_anthropic_requires_key() {
+        let _env = crate::config::env_test_lock();
         // SAFETY: Test-only env var manipulation.
         unsafe {
             std::env::remove_var("ANTHROPIC_API_KEY");
@@ -177,6 +179,7 @@ mod tests {
 
     #[test]
     fn create_llm_openai_requires_key() {
+        let _env = crate::config::env_test_lock();
         // SAFETY: Test-only env var manipulation.
         unsafe {
             std::env::remove_var("OPENAI_API_KEY");
