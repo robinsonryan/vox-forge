@@ -68,7 +68,7 @@ impl super::TextOutput for TypingOutput {
 
         self.type_text(text)?;
         if self.auto_enter && allow_enter {
-            self.auto_enter()?;
+            enter_after_text(self.auto_enter());
         }
         Ok(())
     }
@@ -131,6 +131,13 @@ fn perform_steps<'a>(
     perform: impl FnMut(Step<'a>) -> Result<()>,
 ) -> Result<()> {
     steps(segments, enter).into_iter().try_for_each(perform)
+}
+
+/// The text is in the app by now: an error here would deliver it again.
+fn enter_after_text(entered: Result<()>) {
+    if let Err(e) = entered {
+        tracing::warn!("The text was typed, but Enter could not be pressed: {e}");
+    }
 }
 
 /// Send a Return keypress.
@@ -231,15 +238,8 @@ fn wait_for_escape(duration_ms: u64) -> bool {
 
 /// Type text using `wtype` on Wayland.
 fn type_wayland(text: &str, delay_ms: u64) -> Result<()> {
-    let mut args = Vec::new();
-    if delay_ms > 0 {
-        args.push("-d".to_string());
-        args.push(delay_ms.to_string());
-    }
-    args.push(text.to_string());
-
     let status = std::process::Command::new("wtype")
-        .args(&args)
+        .args(wtype_args(text, delay_ms))
         .status()
         .map_err(|e| Error::Output(format!("Failed to run wtype: {e}")))?;
 
@@ -250,6 +250,16 @@ fn type_wayland(text: &str, delay_ms: u64) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// `--` comes before the text, or `wtype` reads a text like "-5" as an option.
+fn wtype_args(text: &str, delay_ms: u64) -> Vec<String> {
+    let mut args = Vec::new();
+    if delay_ms > 0 {
+        args.extend(["-d".to_string(), delay_ms.to_string()]);
+    }
+    args.extend(["--".to_string(), text.to_string()]);
+    args
 }
 
 /// Type text using enigo on X11.
@@ -278,6 +288,12 @@ fn type_x11(text: &str, delay_ms: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_starting_with_a_dash_is_not_an_option() {
+        assert_eq!(wtype_args("--release", 0), ["--", "--release"]);
+        assert_eq!(wtype_args("-5 degrees", 3), ["-d", "3", "--", "-5 degrees"]);
+    }
 
     #[test]
     fn a_failed_step_ends_the_delivery_without_enter() {

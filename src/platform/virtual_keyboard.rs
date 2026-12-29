@@ -49,23 +49,31 @@ fn access_issue_from(created: io::Result<()>) -> Option<PermissionIssue> {
     })
 }
 
-/// Press and release `shortcut`.
+/// Press and release `shortcut`. An error means the app did not get it: when
+/// only a release fails, the app has already acted, so that is logged instead.
 pub fn press(shortcut: &Shortcut) -> Result<()> {
     let events = key_events(shortcut)
         .ok_or_else(|| Error::Platform("the shortcut has no key code".to_string()))?;
     let mut keyboard =
         keyboard().map_err(|e| Error::Platform(format!("cannot use /dev/uinput: {e}")))?;
-    let Some(keyboard) = keyboard.as_mut() else {
+    let Some(active) = keyboard.as_mut() else {
         return Err(Error::Platform("no virtual keyboard".to_string()));
     };
-    sleep(SETTLE_TIME.saturating_sub(keyboard.created.elapsed()));
-    send(&events, |key, is_down| {
+    sleep(SETTLE_TIME.saturating_sub(active.created.elapsed()));
+    let sent = send(&events, |key, is_down| {
         let event = InputEvent::new(EventType::KEY, key.code(), i32::from(is_down));
-        let sent = keyboard.device.emit(&[event]);
+        let sent = active.device.emit(&[event]);
         sleep(EVENT_GAP);
         sent
-    })
-    .map_err(|e| Error::Platform(format!("key press on the virtual keyboard failed: {e}")))
+    });
+    if let Err(e) = &sent.released {
+        // The kernel releases the keys of a device that goes away. The next
+        // press creates a new one.
+        tracing::warn!("Releasing a key failed ({e}); replacing the virtual keyboard");
+        *keyboard = None;
+    }
+    sent.pressed
+        .map_err(|e| Error::Platform(format!("key press on the virtual keyboard failed: {e}")))
 }
 
 /// The keyboard, created if there is none yet.
@@ -133,21 +141,27 @@ fn key_events(shortcut: &Shortcut) -> Option<Vec<(Key, bool)>> {
     Some(down.chain(up).collect())
 }
 
+/// The first failure of each kind while sending a shortcut.
+struct Sent {
+    pressed: io::Result<()>,
+    released: io::Result<()>,
+}
+
 /// Send the events. After a failure nothing more is pressed, but every key is
 /// still released, or it stays held down.
-fn send(
-    events: &[(Key, bool)],
-    mut emit: impl FnMut(Key, bool) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut result = Ok(());
+fn send(events: &[(Key, bool)], mut emit: impl FnMut(Key, bool) -> io::Result<()>) -> Sent {
+    let mut sent = Sent {
+        pressed: Ok(()),
+        released: Ok(()),
+    };
     for &(key, is_down) in events {
-        if is_down && result.is_err() {
-            continue;
+        if !is_down {
+            sent.released = sent.released.and(emit(key, false));
+        } else if sent.pressed.is_ok() {
+            sent.pressed = emit(key, true);
         }
-        let sent = emit(key, is_down);
-        result = result.and(sent);
     }
-    result
+    sent
 }
 
 #[cfg(test)]
@@ -219,7 +233,9 @@ mod tests {
                 }
                 Ok(())
             });
-            assert!(result.is_err());
+            // Only a failed press means that the app did not get the shortcut.
+            assert_eq!(result.pressed.is_err(), failing < 3);
+            assert_eq!(result.released.is_err(), failing >= 3);
             assert_eq!(sent[sent.len() - 3..], events[3..]);
             let pressed = sent.iter().filter(|(_, is_down)| *is_down).count();
             assert_eq!(pressed, (failing + 1).min(3));
