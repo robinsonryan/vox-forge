@@ -16,5 +16,8 @@
    "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null},
   {"id": 6, "severity": "minor", "file": "src/platform/virtual_keyboard.rs", "line": 26,
    "summary": "The 36-entry character-to-key table repeats what the installed evdev crate does with Key::from_str",
-   "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null}
+   "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null},
+  {"id": 7, "severity": "minor", "file": "src/app.rs", "line": 796,
+   "summary": "A paste that fails after Ctrl+V was already pressed (a failed key release on the virtual keyboard) is treated as not delivered: the text is typed a second time after the pasted one",
+   "scope": "module", "outcome": "fixed", "fixed_in": "4e1bed4", "reason": null}
 ]}
