@@ -354,7 +354,9 @@ Start a dictation with "slash" to run a Claude Code command:
 - Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly, and never after "splash".
 - If no command clearly matches, a very similar name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
 
-Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead.
+A command later in a dictation is written out too: "try a slash talk" becomes "try a /talk", and "slash wait what, slash talk" becomes `/wait-what /talk`. Here the name must be heard exactly, and it does not change whether Enter is pressed. An ordinary sentence with a command name right after "slash" changes as well: "slash cost by half" becomes "/cost by half".
+
+Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. The same happens on Wayland without [access to `/dev/uinput`](#pasting-on-wayland). Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead.
 
 These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces. If typing fails part-way, a notification says so; `voxforge corrections list` shows the full text.
 
@@ -402,6 +404,17 @@ Wayland text input requires `wtype` and `wl-clipboard`:
 ```bash
 sudo apt install wtype wl-clipboard
 ```
+
+### Pasting on Wayland
+
+VoxForge presses paste shortcuts, for "slash paste" and for `clipboard_apps`, on a virtual keyboard that it creates through `/dev/uinput`. To give your user access:
+
+```bash
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+sudo usermod -aG input $USER
+```
+
+Then restart the computer. Members of the `input` group can also read all keyboards. The virtual keyboard uses US key positions, so on another layout choose a `paste_shortcut` whose key is in the same place, or `shift+insert`.
 
 ## Architecture
 
