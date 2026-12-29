@@ -1003,11 +1003,15 @@ mod tests {
         has_text: bool,
         cannot_paste: bool,
         prefers_paste: bool,
+        paste_fails: bool,
         fails: bool,
     }
 
     impl TextOutput for StubOutput {
         fn output_text(&self, text: &str, _app: &str, allow_enter: bool) -> Result<()> {
+            if self.paste_fails {
+                return Err(Error::Output("stub paste failure".to_string()));
+            }
             // Marked, so a test can tell the ordinary path from segments.
             self.output_segments(
                 &[Segment::Text(format!("ordinary: {text}"))],
@@ -1347,6 +1351,26 @@ mod tests {
             [(vec![text("ordinary: One.\nTwo.")], true)]
         );
         assert_eq!(crate::notify::tests::take_sent(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_paste_that_fails_is_typed_once_with_the_reason() {
+        let (mut app, _) = stub_app("One.\nTwo.", false);
+        let output = StubOutput {
+            prefers_paste: true,
+            paste_fails: true,
+            ..StubOutput::default()
+        };
+        app.output = Box::new(output.clone());
+        crate::notify::tests::take_sent();
+        app.process_audio(NO_AUDIO).await;
+        assert_eq!(
+            *output.delivered.lock().expect("not poisoned"),
+            [(vec![text("One. Two.")], false)]
+        );
+        let sent = crate::notify::tests::take_sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains("stub paste failure"), "{sent:?}");
     }
 
     #[tokio::test]

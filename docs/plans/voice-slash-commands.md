@@ -132,4 +132,15 @@ Three review rounds: 7 findings, all fixed; the last round found nothing new. Kn
 - Wayland, older: the exit code of `wl-copy` is ignored, so a failed copy would paste the old clipboard.
 - No test guards "a failed Enter does not deliver the text again" or replacing the virtual keyboard.
 - Live check open: "slash paste" into a real window on COSMIC.
+- The virtual-keyboard stand-in for Windows and macOS has not been compiled.
+- No test runs the real "can paste" check; the stub stands in for it.
+
+After the audit (nothing claimed but missing):
+- Also fixed beyond the 7 findings: a failed Enter no longer delivers the text again (it is only
+  logged), and text starting with "-" is typed (`wtype --`).
+- A paste that fails for any reason, not only missing access, is typed instead. Now tested.
+- The virtual keyboard is created at the start-up check, retried while missing, and replaced after a
+  failed key release: F1's "created once" is not exact.
+- "Anywhere" in F3, S6 and S9 is limited by the rulings above: not in spoken paths, not across a
+  sentence end, and for command names not across a comma.
 
