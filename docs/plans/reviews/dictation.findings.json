@@ -9,8 +9,8 @@
       "line": 125,
       "summary": "An ordinary word is rewritten when it differs from a term only by punctuation: \"it's\" becomes ITS, \"Robert's\" becomes Roberts, and the term a.m. rewrites \"am\".",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "611af51fb6bf8d0d0a583e54731b3ff556c98007",
       "reason": null
     },
     {
@@ -20,9 +20,9 @@
       "line": 84,
       "summary": "Ordinary words that spell a term when joined are rewritten (\"work day\" becomes Workday, \"is a\" becomes ISA); nothing warns on add or import and the Dictionary tab help text is stale.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
-      "reason": null
+      "outcome": "fixed",
+      "fixed_in": "611af51fb6bf8d0d0a583e54731b3ff556c98007",
+      "reason": "Help text and README only, as decided: joining words is the feature."
     },
     {
       "id": 3,
@@ -31,8 +31,8 @@
       "line": 33,
       "summary": "In raw mode or when the LLM is down, the fallback capitalises the first character, so a lowercase term at the start of a dictation is misspelled again (ddev becomes Ddev).",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "78bc60b55c0b5b22f1a0ae88b8e938f7f8b28519",
       "reason": null,
       "found_by": [
         "fable",
@@ -48,8 +48,8 @@
       "line": 96,
       "summary": "Tag stripping removes a transcript tag the speaker dictated when the cleaned text starts with the opening tag or ends with the closing one.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "8fe0c21f5cdaa45ef4282a361b7551ea8591bfee",
       "reason": null,
       "found_by": [
         "fable",
@@ -76,8 +76,8 @@
       "line": 219,
       "summary": "When calibration captures no audio, the fallback floor is flagged as capped, so the log and the recalibration notification say the room is loud when the microphone is silent.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "78bc60b55c0b5b22f1a0ae88b8e938f7f8b28519",
       "reason": null
     },
     {
@@ -87,8 +87,8 @@
       "line": 206,
       "summary": "A word file saved with a byte-order mark imports its first comment line as a term, or stores the first term with an invisible character that is then typed into documents.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "611af51fb6bf8d0d0a583e54731b3ff556c98007",
       "reason": null
     },
     {
@@ -98,9 +98,9 @@
       "line": 408,
       "summary": "No test fails if the cancel fix, the spelling-pass call or the transcript wrapping is removed, and the spelling pass has no non-ASCII or large-input test.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
-      "reason": null
+      "outcome": "fixed",
+      "fixed_in": "78bc60b55c0b5b22f1a0ae88b8e938f7f8b28519",
+      "reason": "Stub-provider tests pin the spelling pass and the transcript wrapping and unwrapping; the non-ASCII and large-input tests are in 611af51. The cancel path stays untested: run_daemon builds its own AudioCapture, which needs a real microphone, so a test needs the loop's command handling extracted first."
     },
     {
       "id": 9,
@@ -109,9 +109,9 @@
       "line": 240,
       "summary": "Reloading during recording can leave the threshold above the configured cap indefinitely.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
-      "reason": null,
+      "outcome": "fixed",
+      "fixed_in": "78bc60b55c0b5b22f1a0ae88b8e938f7f8b28519",
+      "reason": "Reproduced with a failing test before the fix.",
       "found_by": [
         "codex"
       ],
@@ -130,9 +130,9 @@
       "line": 111,
       "summary": "Spelling matches can cross clause punctuation inside a whitespace-delimited word.",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
-      "reason": null,
+      "outcome": "fixed",
+      "fixed_in": "611af51fb6bf8d0d0a583e54731b3ff556c98007",
+      "reason": "Reproduced with a failing test before the fix.",
       "found_by": [
         "codex"
       ],
