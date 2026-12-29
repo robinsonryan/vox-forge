@@ -124,3 +124,12 @@ Choices made while building these rulings:
 - Access to `/dev/uinput` comes from `TAG+="uaccess"` in a rules file numbered below 73. Checked in
   `73-seat-late.rules` (systemd 255), `man udev` and the systemd v255 sources; the rule itself has
   not been installed anywhere.
+
+### Follow-up closed out (2026-12-29)
+
+Three review rounds: 7 findings, all fixed; the last round found nothing new. Known and left open:
+- X11 only, older: a failed Ctrl release in `paste_x11` is still treated as a failed paste.
+- Wayland, older: the exit code of `wl-copy` is ignored, so a failed copy would paste the old clipboard.
+- No test guards "a failed Enter does not deliver the text again" or replacing the virtual keyboard.
+- Live check open: "slash paste" into a real window on COSMIC.
+
