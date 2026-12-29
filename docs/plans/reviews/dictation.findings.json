@@ -207,6 +207,17 @@
       "outcome": "fixed",
       "fixed_in": "90ca192a17a8f0e36ff28d612ecd8ee8db23a1b9",
       "reason": null
+    },
+    {
+      "id": 15,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 129,
+      "summary": "A hyphenated word already spelled exactly as a term is rewritten to another term with the same letters: with VoxForge and vox-forge both in the list, \"vox-forge\" becomes VoxForge.",
+      "scope": "module",
+      "outcome": "declined",
+      "fixed_in": null,
+      "reason": "Needs two spellings of the same name in one list, which asks for contradictory results; the owner's list has none."
     }
   ],
   "engines": [
