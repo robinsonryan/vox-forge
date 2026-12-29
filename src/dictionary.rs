@@ -64,10 +64,11 @@ const MAX_RUN_WORDS: usize = 4;
 
 /// Rewrite words in a transcript that are a dictionary term spelled differently.
 ///
-/// A run of up to four words that equals a term once case, spaces and
-/// punctuation are ignored becomes the term ("CC stake" -> `CCStake`). A
-/// single word that differs only in case is changed only if it has a capital
-/// after its first letter, so "sift" stays a verb when "Sift" is a term.
+/// A run of up to four words that equals a term once case, spaces and hyphens
+/// are ignored becomes the term ("CC stake" -> `CCStake`). Other punctuation
+/// inside the run must occur in the term too, so "it's" never becomes `ITS`.
+/// A single word is changed only if it has a hyphen or a capital after its
+/// first letter, so "sift" stays a verb when "Sift" is a term.
 pub fn apply_terms(text: &str, terms: &[String]) -> String {
     let terms: Vec<(String, &str)> = terms
         .iter()
@@ -104,28 +105,30 @@ fn match_run<'a>(
     terms: &[(String, &'a str)],
 ) -> Option<(Range<usize>, &'a str)> {
     let first = &text[run.first()?.clone()];
-    let (last_range, before_last) = run.split_last()?;
+    let last_range = run.last()?;
     let last = &text[last_range.clone()];
     let span = &text[run.first()?.start..last_range.end];
 
-    let crosses_break =
-        span.contains('\n') || before_last.iter().any(|w| ends_clause(&text[w.clone()]));
-    if crosses_break || core(first).is_empty() || core(last).is_empty() {
+    if span.contains('\n') || core(first).is_empty() || core(last).is_empty() {
         return None;
     }
 
     let heard = core(span);
+    let is_plain_word =
+        run.len() == 1 && !heard.contains('-') && !heard.chars().skip(1).any(char::is_uppercase);
+    if is_plain_word {
+        return None;
+    }
+
     let key = normalise(heard);
-    let mut candidates = terms.iter().filter(|(k, _)| *k == key).map(|(_, t)| *t);
+    let mut candidates = terms
+        .iter()
+        .filter(|(k, t)| *k == key && !drops_punctuation(heard, t))
+        .map(|(_, t)| *t);
     let term = candidates
         .clone()
         .find(|t| core(t) == heard)
         .or_else(|| candidates.next())?;
-
-    let case_only = heard.to_lowercase() == core(term).to_lowercase();
-    if run.len() == 1 && case_only && !heard.chars().skip(1).any(char::is_uppercase) {
-        return None;
-    }
 
     // Punctuation the term itself starts or ends with ("C#") may already be there.
     let (span_lead, span_trail) = edges(span);
@@ -179,18 +182,21 @@ fn edges(text: &str) -> (&str, &str) {
     (&text[..lead], &text[trail..])
 }
 
-/// Whether a word ends a sentence or clause, closing quotes included.
-fn ends_clause(word: &str) -> bool {
-    edges(word).1.contains(['.', ',', '?', '!', ';', ':'])
+/// Whether replacing `heard` with `term` would lose punctuation other than a hyphen.
+fn drops_punctuation(heard: &str, term: &str) -> bool {
+    heard
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace() && c != '-' && !term.contains(c))
 }
 
 /// Import terms from a newline-delimited text file.
 ///
-/// Blank lines, `#` comments and duplicates are skipped. A `#` starts a
+/// Blank lines, `#` comments, duplicates and a byte-order mark are skipped. A `#` starts a
 /// comment only at the start of a line or after a space, so `C#` is a term.
 /// Returns the number of new terms that were added.
 pub fn import_from_file(config: &mut Config, path: &Path) -> Result<usize> {
     let content = std::fs::read_to_string(path)?;
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
     let mut count = 0;
     for line in content.lines() {
         let term = without_comment(line).trim().to_string();
@@ -384,6 +390,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn import_ignores_a_leading_byte_order_mark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (content, expected) in [
+            ("\u{feff}# Names\nAlpha\n", vec!["Alpha"]),
+            ("\u{feff}Pennywise\nAlpha\n", vec!["Pennywise", "Alpha"]),
+        ] {
+            let path = dir.path().join("words.txt");
+            std::fs::write(&path, content).expect("write");
+            let mut config = empty_config();
+            import_from_file(&mut config, &path).expect("import");
+            assert_eq!(config.dictionary.custom_terms, expected);
+        }
+    }
+
     // ── apply_terms ──────────────────────────────────────────────────
 
     fn apply(text: &str, terms: &[&str]) -> String {
@@ -414,7 +435,7 @@ mod tests {
     #[test]
     fn apply_terms_changes_words_that_differ_in_punctuation() {
         assert_eq!(apply("Harness Dev", &["harness-dev"]), "harness-dev");
-        assert_eq!(apply("use harnessdev", &["harness-dev"]), "use harness-dev");
+        assert_eq!(apply("HarnessDev", &["harness-dev"]), "harness-dev");
         assert_eq!(apply("harness-dev", &["HarnessDev"]), "HarnessDev");
     }
 
@@ -431,6 +452,67 @@ mod tests {
         }
         assert_eq!(apply("sift through", &["Sift", "Helm"]), "sift through");
         assert_eq!(apply("Helm app", &["Sift", "helm"]), "Helm app");
+    }
+
+    #[test]
+    fn apply_terms_never_changes_a_plain_word_to_add_punctuation() {
+        assert_eq!(apply("I am going", &["a.m."]), "I am going");
+        assert_eq!(apply("tell us", &["U.S."]), "tell us");
+        assert_eq!(apply("use harnessdev", &["harness-dev"]), "use harnessdev");
+    }
+
+    #[test]
+    fn apply_terms_does_not_drop_punctuation_inside_the_heard_text() {
+        for (text, term) in [
+            ("I think it's fine", "ITS"),
+            ("I think it\u{2019}s fine", "ITS"),
+            ("IT'S fine", "ITS"),
+            ("Robert's proposal", "Roberts"),
+            ("tail,scale", "Tailscale"),
+            ("tail.Scale", "Tailscale"),
+            ("tail \u{2014} scale", "Tailscale"),
+            ("\"tail\" Scale", "Tailscale"),
+        ] {
+            assert_eq!(apply(text, &[term]), text);
+        }
+    }
+
+    #[test]
+    fn apply_terms_matches_punctuation_the_term_has_too() {
+        assert_eq!(apply("use Node.JS now", &["Node.js"]), "use Node.js now");
+        assert_eq!(apply("ask O'BRIEN", &["OBrien", "O'Brien"]), "ask O'Brien");
+        assert_eq!(apply("in st. Mary", &["St. Mary"]), "in St. Mary");
+    }
+
+    #[test]
+    fn apply_terms_handles_non_ascii_text() {
+        assert_eq!(
+            apply(
+                "\u{1f600} caf\u{e9} Rouge\u{2026} \u{6771}\u{4eac} D dev \u{1f680}",
+                &["Caf\u{e9}Rouge", "ddev"]
+            ),
+            "\u{1f600} Caf\u{e9}Rouge\u{2026} \u{6771}\u{4eac} ddev \u{1f680}"
+        );
+        assert_eq!(
+            apply("\u{201c}\u{c9}COLE\u{201d}", &["\u{c9}cole"]),
+            "\u{201c}\u{c9}cole\u{201d}"
+        );
+        // Lowercasing this letter makes it longer in bytes.
+        assert_eq!(
+            apply("\u{130}\u{130} CC stake", &["CCStake"]),
+            "\u{130}\u{130} CCStake"
+        );
+    }
+
+    #[test]
+    fn apply_terms_handles_a_large_transcript_and_list() {
+        let mut terms: Vec<String> = (0..200).map(|i| format!("Term{i}Name")).collect();
+        terms.push("CCStake".to_string());
+        let text = "the CC stake caf\u{e9} branch, ".repeat(5_000);
+        assert_eq!(
+            apply_terms(&text, &terms),
+            "the CCStake caf\u{e9} branch, ".repeat(5_000)
+        );
     }
 
     #[test]

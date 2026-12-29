@@ -22,8 +22,10 @@ pub fn draw(ui: &mut Ui, config: &mut Config, new_term: &mut String) {
 
     ui.colored_label(
         crate::ui::theme::MUTED,
-        "Custom terms are injected into the transcription prompt to improve accuracy \
-         for domain-specific vocabulary.",
+        "Names and terms the speech engine gets wrong. Words that spell a term when \
+         joined are always replaced: with \"Workday\" in the list, \"work day\" becomes \
+         \"Workday\". The list also goes into the formatting prompt, so the LLM can fix \
+         words that only sound like a term.",
     );
 
     ui.add_space(crate::ui::theme::SECTION_SPACING);
