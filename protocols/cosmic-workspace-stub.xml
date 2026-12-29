@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="cosmic_workspace_stub">
+  <interface name="zcosmic_workspace_handle_v1" version="1">
+    <description summary="placeholder, not the real COSMIC protocol">
+      cosmic-toplevel-info-unstable-v1.xml names this interface in two old
+      events, so the generated code needs the type. Vox Forge never creates such
+      an object, and the compositor never sends one.
+    </description>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

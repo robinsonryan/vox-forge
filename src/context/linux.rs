@@ -1,18 +1,23 @@
-//! Linux active window detection supporting Hyprland, Sway, and X11.
+//! Linux active window detection supporting Hyprland, Sway, COSMIC, and X11.
 
 use std::process::Command;
 
 use crate::error::{Error, Result};
 
+use super::cosmic::FocusWatcher;
 use super::{AppContext, WindowDetector};
 
 pub struct LinuxWindowDetector {
     session_type: SessionType,
+    /// Runs in a [`SessionType::Wayland`] session.
+    watcher: Option<FocusWatcher>,
 }
 
 enum SessionType {
     Hyprland,
     Sway,
+    /// Any other Wayland compositor.
+    Wayland,
     X11,
     Unknown,
 }
@@ -20,7 +25,11 @@ enum SessionType {
 impl LinuxWindowDetector {
     pub fn new() -> Self {
         let session_type = detect_session_type();
-        Self { session_type }
+        let watcher = matches!(session_type, SessionType::Wayland).then(FocusWatcher::start);
+        Self {
+            session_type,
+            watcher,
+        }
     }
 
     #[allow(clippy::unused_self)]
@@ -138,6 +147,12 @@ impl WindowDetector for LinuxWindowDetector {
         let result = match self.session_type {
             SessionType::Hyprland => self.detect_hyprland(),
             SessionType::Sway => self.detect_sway(),
+            SessionType::Wayland => self
+                .watcher
+                .as_ref()
+                .and_then(FocusWatcher::focused)
+                // Without the protocols, apps that run on XWayland are still found.
+                .map_or_else(|| self.detect_x11(), Ok),
             SessionType::X11 => self.detect_x11(),
             SessionType::Unknown => {
                 // Try each method in order
@@ -152,6 +167,12 @@ impl WindowDetector for LinuxWindowDetector {
             tracing::debug!("Window detection failed: {e}, using fallback");
             Ok(AppContext::unknown())
         })
+    }
+
+    fn wait_until_ready(&self, timeout: std::time::Duration) {
+        if let Some(watcher) = &self.watcher {
+            watcher.wait_until_ready(timeout);
+        }
     }
 }
 
@@ -170,6 +191,10 @@ where
         SessionType::Hyprland
     } else if env("SWAYSOCK").is_some() {
         SessionType::Sway
+    } else if env("WAYLAND_DISPLAY").is_some()
+        || env("XDG_SESSION_TYPE").is_some_and(|v| v == "wayland")
+    {
+        SessionType::Wayland
     } else if env("DISPLAY").is_some() {
         SessionType::X11
     } else {
@@ -229,6 +254,32 @@ mod tests {
     #[test]
     fn detect_session_x11() {
         let session = detect_session_type_with(|key| match key {
+            "DISPLAY" => Some(":0".to_string()),
+            _ => None,
+        });
+        assert!(matches!(session, SessionType::X11));
+    }
+
+    #[test]
+    fn detect_session_wayland_before_xwayland_and_after_sway() {
+        for (key, value) in [
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_SESSION_TYPE", "wayland"),
+        ] {
+            let env = |asked: &str| {
+                (asked == key)
+                    .then(|| value.to_string())
+                    .or_else(|| (asked == "DISPLAY").then(|| ":1".to_string()))
+            };
+            let session = detect_session_type_with(env);
+            assert!(matches!(session, SessionType::Wayland));
+            let session = detect_session_type_with(|asked| {
+                env(asked).or_else(|| (asked == "SWAYSOCK").then(String::new))
+            });
+            assert!(matches!(session, SessionType::Sway));
+        }
+        let session = detect_session_type_with(|key| match key {
+            "XDG_SESSION_TYPE" => Some("x11".to_string()),
             "DISPLAY" => Some(":0".to_string()),
             _ => None,
         });
@@ -348,6 +399,7 @@ mod tests {
         // even when no desktop session tools are available (CI environment).
         let detector = LinuxWindowDetector {
             session_type: SessionType::Unknown,
+            watcher: None,
         };
         let result = detector.active_window();
         assert!(result.is_ok());

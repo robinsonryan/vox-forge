@@ -4,6 +4,8 @@
 //! Use [`create_window_detector`] to get the appropriate implementation.
 
 #[cfg(target_os = "linux")]
+mod cosmic;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -25,11 +27,20 @@ impl AppContext {
             executable: String::new(),
         }
     }
+
+    /// Whether the focused application could be told.
+    pub fn is_known(&self) -> bool {
+        !self.app_name.is_empty() && self.app_name != "unknown"
+    }
 }
 
 /// Detect the currently focused application.
 pub trait WindowDetector: Send + Sync {
     fn active_window(&self) -> crate::error::Result<AppContext>;
+
+    /// Wait until [`WindowDetector::active_window`] can answer, if it has to
+    /// connect first. Only for a command that asks once, right after the start.
+    fn wait_until_ready(&self, _timeout: std::time::Duration) {}
 }
 
 /// Create the platform-appropriate window detector.

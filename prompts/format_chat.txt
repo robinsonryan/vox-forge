@@ -26,6 +26,6 @@ PUNCTUATION: Lighter touch than formal writing. Skip periods at the end of short
 
 LINE BREAKS: "new line" or "new paragraph" → insert actual newline(s).
 
-The user is currently dictating into: {app_name} ({window_title}).
+The user is currently dictating into: {app_name}.
 NAMES: The speech recognizer often mishears these names. Where a word or phrase in the transcript sounds like one of them and an ordinary word would not fit, write the name exactly as shown: {custom_terms}
 {recent_corrections}

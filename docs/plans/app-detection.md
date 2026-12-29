@@ -11,14 +11,14 @@ chrome-<id>-Default (web apps).
 
 | ID | Requirement | Implementation | Tests | Status |
 |---|---|---|---|---|
-| A1 | On COSMIC the focused window's app id and title are known, from one connection kept open by a background thread, so a query never waits for the compositor | | | open |
-| A2 | Connection lost, protocol missing or no window focused: the app is unknown, dictation works as today; the thread reconnects with a pause and never spins or panics | | | open |
-| A3 | "slash paste" presses `paste_shortcut` (Ctrl+Shift+V) in terminals and when the app is unknown, and Ctrl+V in every other app. The app is looked up right before the keys are pressed | | | open |
-| A4 | Terminals are a config list with defaults that include Ghostty and COSMIC Terminal; the keys for other apps are a setting too | | | open |
-| A5 | Ordinary dictation into Ghostty and COSMIC Terminal is still typed, with auto-enter as today; detection does not move them to the clipboard path | | | open |
-| A6 | The clipboard path (`clipboard_apps`) uses the same per-app keys instead of always Ctrl+V | | | open |
-| A7 | The window title is never sent to the cleanup LLM. It is used on this computer only, to pick the formatting mode | | | open |
-| A8 | `vox-forge test context` shows the detected app on COSMIC | | | open |
+| A1 | On COSMIC the focused window's app id and title are known, from one connection kept open by a background thread, so a query never waits for the compositor | `context/cosmic.rs` (`FocusWatcher`, `Windows`), used by `context/linux.rs` in every Wayland session that is not Hyprland or Sway | `context::cosmic::tests` (bookkeeping; `the_events_of_a_window_become_the_focused_app` speaks the wire format) | built; needs the COSMIC desktop |
+| A2 | Connection lost, protocol missing or no window focused: the app is unknown, dictation works as today; the thread reconnects with a pause and never spins or panics | `cosmic.rs` `watch`, `listen`, `Monitor::reset`; 3 s pause. Protocols missing: the xdotool look-up stays, so only XWayland apps are known | `a_lost_connection_leaves_the_app_unknown`, `a_compositor_without_both_protocols_is_unsupported_until_it_has_them`, `no_or_several_focused_windows_and_no_app_id_are_unknown` | built; needs a compositor restart on COSMIC |
+| A3 | "slash paste" presses `paste_shortcut` (Ctrl+Shift+V) in terminals and when the app is unknown, and Ctrl+V in every other app. The app is looked up right before the keys are pressed | `app.rs` `App::paste_keys`, called through `output::PasteKeys` at each paste | `each_app_gets_its_own_paste_keys`, `the_app_is_looked_up_again_for_each_paste` | built; needs real keys |
+| A4 | Terminals are a config list with defaults that include Ghostty and COSMIC Terminal; the keys for other apps are a setting too | `config.rs` `terminal_apps`, `app_paste_shortcut`, `VoiceCommandsConfig::is_terminal`; `app.rs` `PasteShortcuts` | `terminals_are_known_by_their_app_ids`, `terminals_can_be_configured`, `an_older_voice_commands_section_keeps_its_values`, `an_unusable_paste_shortcut_is_reported_on_reload_and_replaced` | done |
+| A5 | Ordinary dictation into Ghostty and COSMIC Terminal is still typed, with auto-enter as today; detection does not move them to the clipboard path | No change needed: the default `clipboard_apps` match neither app id | `ghostty_and_cosmic_terminal_are_typed_into_by_default` | done |
+| A6 | The clipboard path (`clipboard_apps`) uses the same per-app keys instead of always Ctrl+V | `output/clipboard.rs` `paste_text` takes the same `PasteKeys` | `text_for_a_clipboard_app_is_pasted_with_the_keys_of_the_app` | built; needs real keys |
+| A7 | The window title is never sent to the cleanup LLM. It is used on this computer only, to pick the formatting mode | `format/prompt.rs` `build_system_prompt` and `prompts/*.txt` have no title; `resolve_mode` still uses it | `the_window_title_never_reaches_the_llm`, `every_llm_template_has_terms_and_never_answers` | done |
+| A8 | `vox-forge test context` shows the detected app on COSMIC | `main.rs` waits up to 3 s for the first window list (`WindowDetector::wait_until_ready`) | `the_events_of_a_window_become_the_focused_app` covers the wait | built; needs the COSMIC desktop |
 | N1 | Non-goal: changing when Enter is pressed, per app or otherwise | | | - |
 | N2 | Non-goal: new formatting modes or changed auto rules | | | - |
 
@@ -27,3 +27,16 @@ Rulings
   wayland-scanner: the published `cosmic-protocols` crate is GPL-3.0-only and this project is MIT.
 - With an app known, the existing `formatting.auto_rules` start to apply on COSMIC (email style in a
   Gmail tab, for example). That is what `default_mode = "auto"` asks for; told to Ryan.
+- The settings are next to `paste_shortcut` in `[voice_commands]`. `paste_shortcut` now means terminals
+  and unknown apps.
+- More than one window marked as focused counts as unknown, so the terminal keys are pressed.
+- `protocols/cosmic-workspace-stub.xml` is ours: the COSMIC file names that interface in two old events,
+  and the generated code needs the type.
+
+To check on little-lenovo
+1. `vox-forge test context` in Ghostty and COSMIC Terminal shows their app ids and titles.
+2. "slash paste" in Ghostty, COSMIC Edit and Chrome pastes once each; also when the focus moves while the
+   text is formatted.
+3. Ordinary dictation into Ghostty and COSMIC Terminal is typed, and Enter follows.
+4. Close the last window, then dictate: nothing crashes and the app is unknown.
+5. Log out and in, or restart cosmic-comp: detection works again without a daemon restart.

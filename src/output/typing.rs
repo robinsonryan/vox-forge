@@ -3,8 +3,7 @@
 //! Types text character-by-character or falls back to clipboard paste for
 //! applications listed in `clipboard_apps`.
 
-use super::Segment;
-use super::clipboard::Shortcut;
+use super::{PasteKeys, Segment};
 use crate::error::{Error, Result};
 
 /// Delivers text by simulating keyboard input.
@@ -61,9 +60,15 @@ impl TypingOutput {
 }
 
 impl super::TextOutput for TypingOutput {
-    fn output_text(&self, text: &str, app_executable: &str, allow_enter: bool) -> Result<()> {
+    fn output_text(
+        &self,
+        text: &str,
+        app_executable: &str,
+        paste_keys: &PasteKeys,
+        allow_enter: bool,
+    ) -> Result<()> {
         if self.should_use_clipboard(app_executable) {
-            return super::clipboard::paste_text(text);
+            return super::clipboard::paste_text(text, paste_keys);
         }
 
         self.type_text(text)?;
@@ -76,13 +81,13 @@ impl super::TextOutput for TypingOutput {
     fn output_segments(
         &self,
         segments: &[Segment],
-        paste_shortcut: &Shortcut,
+        paste_keys: &PasteKeys,
         allow_enter: bool,
     ) -> Result<()> {
         let enter = self.auto_enter && allow_enter;
         perform_steps(segments, enter, |step| match step {
             Step::Type(text) => self.type_text(text),
-            Step::Paste => paste_shortcut.press(),
+            Step::Paste => paste_keys().press(),
             Step::Enter => self.auto_enter(),
         })
     }
@@ -288,6 +293,7 @@ fn type_x11(text: &str, delay_ms: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::TextOutput;
 
     #[test]
     fn text_starting_with_a_dash_is_not_an_option() {
@@ -361,6 +367,17 @@ mod tests {
         assert!(!output.should_use_clipboard("firefox"));
         assert!(!output.should_use_clipboard("code"));
         assert!(!output.should_use_clipboard(""));
+    }
+
+    /// Detection must not move these to the clipboard path, which has no Enter.
+    #[test]
+    fn ghostty_and_cosmic_terminal_are_typed_into_by_default() {
+        let apps = crate::config::OutputConfig::default().clipboard_apps;
+        let output = TypingOutput::new(5, true, 2000, apps);
+        for app in ["com.mitchellh.ghostty", "com.system76.CosmicTerm"] {
+            assert!(!output.prefers_paste(app), "{app}");
+            assert!(!output.prefers_paste(&app.to_lowercase()), "{app}");
+        }
     }
 
     #[test]

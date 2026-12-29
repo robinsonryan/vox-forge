@@ -54,6 +54,6 @@ FILE PATHS: Preserve path separators. "slash" → "/". "backslash" → "\".
 
 TECHNICAL TERMS: Preserve exact casing of technical terms, package names, function names, and CLI tools.
 
-The user is currently dictating into: {app_name} ({window_title}).
+The user is currently dictating into: {app_name}.
 NAMES: The speech recognizer often mishears these names. Where a word or phrase in the transcript sounds like one of them and an ordinary word would not fit, write the name exactly as shown: {custom_terms}
 {recent_corrections}

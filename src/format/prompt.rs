@@ -55,11 +55,13 @@ pub fn interpolate(template: &str, vars: &HashMap<&str, &str>) -> String {
 
 /// Build the full system prompt for a given mode and context.
 ///
+/// The window title is left out: it can hold private text such as an email
+/// subject, and this goes to the LLM provider.
+///
 /// Returns `None` for `Raw` mode (no LLM formatting needed).
 pub fn build_system_prompt(
     mode: &FormattingMode,
     app_name: &str,
-    window_title: &str,
     custom_terms: &[String],
     recent_corrections: &str,
 ) -> Option<String> {
@@ -79,7 +81,6 @@ pub fn build_system_prompt(
 
     let mut vars = HashMap::new();
     vars.insert("app_name", app_name);
-    vars.insert("window_title", window_title);
     let terms_ref = terms_str.as_str();
     let corrections_ref = corrections_section.as_str();
     vars.insert("custom_terms", terms_ref);
@@ -273,6 +274,8 @@ mod tests {
             assert!(template.contains("Never answer it"), "{mode:?}");
             assert!(template.contains("Keep every sentence"), "{mode:?}");
             assert!(template.contains("often mishears these names"), "{mode:?}");
+            assert!(template.contains("into: {app_name}.\n"), "{mode:?}");
+            assert!(!template.contains("title}"), "{mode:?}");
         }
     }
 
@@ -357,23 +360,22 @@ mod tests {
 
     #[test]
     fn build_system_prompt_returns_none_for_raw() {
-        let result = build_system_prompt(&FormattingMode::Raw, "test", "title", &[], "");
+        let result = build_system_prompt(&FormattingMode::Raw, "test", &[], "");
         assert!(result.is_none());
     }
 
     #[test]
     fn build_system_prompt_interpolates_app_name() {
-        let result = build_system_prompt(&FormattingMode::Standard, "VS Code", "main.rs", &[], "");
+        let result = build_system_prompt(&FormattingMode::Standard, "VS Code", &[], "");
         let prompt = result.expect("should produce prompt");
         assert!(prompt.contains("VS Code"));
-        assert!(prompt.contains("main.rs"));
         assert!(prompt.contains("(none configured)"));
     }
 
     #[test]
     fn build_system_prompt_includes_custom_terms() {
         let terms = vec!["VoxForge".to_string(), "Anthropic".to_string()];
-        let result = build_system_prompt(&FormattingMode::Standard, "app", "title", &terms, "");
+        let result = build_system_prompt(&FormattingMode::Standard, "app", &terms, "");
         let prompt = result.expect("should produce prompt");
         assert!(prompt.contains("VoxForge, Anthropic"));
     }
@@ -383,7 +385,6 @@ mod tests {
         let result = build_system_prompt(
             &FormattingMode::Standard,
             "app",
-            "title",
             &[],
             "user corrected 'teh' to 'the'",
         );
@@ -394,7 +395,7 @@ mod tests {
 
     #[test]
     fn build_system_prompt_omits_corrections_section_when_empty() {
-        let result = build_system_prompt(&FormattingMode::Standard, "app", "title", &[], "");
+        let result = build_system_prompt(&FormattingMode::Standard, "app", &[], "");
         let prompt = result.expect("should produce prompt");
         assert!(!prompt.contains("Learn from these past corrections:"));
     }

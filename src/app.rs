@@ -7,8 +7,8 @@ use tokio::sync::mpsc;
 
 use crate::audio::capture::AudioCapture;
 use crate::audio::vad::Calibration;
-use crate::config::{AudioConfig, Config};
-use crate::context::WindowDetector;
+use crate::config::{AudioConfig, Config, VoiceCommandsConfig};
+use crate::context::{AppContext, WindowDetector};
 use crate::corrections::CorrectionLog;
 use crate::error::{Error, Result};
 use crate::format::prompt::{self, FormattingMode};
@@ -108,18 +108,41 @@ fn stop_reason(event: &DictationEvent) -> Option<&'static str> {
     }
 }
 
-/// The shortcut that pastes. An unusable setting is reported now, not when a
-/// dictation needs it, and the default is used instead.
-fn paste_shortcut(setting: &str) -> Shortcut {
-    Shortcut::parse(setting).unwrap_or_else(|| {
-        let warning = format!(
-            "voice_commands.paste_shortcut \"{setting}\" cannot be used. \
-             \"slash paste\" presses ctrl+shift+v instead."
-        );
-        tracing::warn!("[warning] {warning}");
-        crate::notify::notify("VoxForge", &warning);
-        Shortcut::default()
-    })
+/// The shortcuts that paste in terminals and in other apps. An unusable setting
+/// is reported now, not when a dictation needs it, and the default is used.
+#[derive(Debug, PartialEq, Eq)]
+struct PasteShortcuts {
+    terminal: Shortcut,
+    app: Shortcut,
+}
+
+impl PasteShortcuts {
+    fn from_config(config: &VoiceCommandsConfig) -> Self {
+        let defaults = VoiceCommandsConfig::default();
+        let parse = |name: &str, setting: &str, default: &str| {
+            Shortcut::parse(setting).unwrap_or_else(|| {
+                let warning = format!(
+                    "voice_commands.{name} \"{setting}\" cannot be used. \
+                     VoxForge presses {default} instead."
+                );
+                tracing::warn!("[warning] {warning}");
+                crate::notify::notify("VoxForge", &warning);
+                Shortcut::parse(default).unwrap_or_default()
+            })
+        };
+        Self {
+            terminal: parse(
+                "paste_shortcut",
+                &config.paste_shortcut,
+                &defaults.paste_shortcut,
+            ),
+            app: parse(
+                "app_paste_shortcut",
+                &config.app_paste_shortcut,
+                &defaults.app_paste_shortcut,
+            ),
+        }
+    }
 }
 
 /// Notification text when a slash command or paste was not delivered in full.
@@ -149,8 +172,8 @@ pub struct App {
     output: Box<dyn TextOutput>,
     correction_log: CorrectionLog,
     commands: CommandList,
-    /// From `config.voice_commands.paste_shortcut`.
-    paste_shortcut: Shortcut,
+    /// From `config.voice_commands`.
+    paste_shortcuts: PasteShortcuts,
     state_machine: DictationStateMachine,
     tray: Option<TrayHandle>,
     /// Set by the toggle press that started the current dictation.
@@ -181,7 +204,7 @@ impl App {
         tray: Option<TrayHandle>,
     ) -> Self {
         Self {
-            paste_shortcut: paste_shortcut(&config.voice_commands.paste_shortcut),
+            paste_shortcuts: PasteShortcuts::from_config(&config.voice_commands),
             config,
             stt,
             llm,
@@ -198,9 +221,25 @@ impl App {
 
     /// Use a configuration reloaded from disk.
     fn apply_config(&mut self, config: Config) {
-        self.paste_shortcut = paste_shortcut(&config.voice_commands.paste_shortcut);
+        self.paste_shortcuts = PasteShortcuts::from_config(&config.voice_commands);
         self.commands.refresh(&config.voice_commands);
         self.config = config;
+    }
+
+    fn focused_app(&self) -> AppContext {
+        self.window_detector
+            .active_window()
+            .unwrap_or_else(|_| AppContext::unknown())
+    }
+
+    /// The keys that paste in the app focused now.
+    fn paste_keys(&self) -> Shortcut {
+        let app = self.focused_app();
+        if app.is_known() && !self.config.voice_commands.is_terminal(&app.app_name) {
+            self.paste_shortcuts.app.clone()
+        } else {
+            self.paste_shortcuts.terminal.clone()
+        }
     }
 
     async fn set_tray_state(&self, state: TrayState) {
@@ -545,10 +584,7 @@ impl App {
         }
 
         // Step 2: Detect context and resolve formatting mode
-        let context = self
-            .window_detector
-            .active_window()
-            .unwrap_or_else(|_| crate::context::AppContext::unknown());
+        let context = self.focused_app();
 
         let mode = prompt::resolve_mode(
             &self.config.formatting.default_mode,
@@ -675,7 +711,6 @@ impl App {
         let system_prompt = prompt::build_system_prompt(
             mode,
             &context.app_name,
-            &context.window_title,
             &self.config.dictionary.custom_terms,
             &corrections_str,
         );
@@ -763,7 +798,7 @@ impl App {
         }
         let result = self.output.output_segments(
             &delivery.segments,
-            &self.paste_shortcut,
+            &|| self.paste_keys(),
             delivery.allow_enter,
         );
         match &result {
@@ -800,7 +835,10 @@ impl App {
         allow_enter: bool,
     ) -> std::result::Result<(), String> {
         let problem = if self.output.can_paste() {
-            match self.output.output_text(text, executable, allow_enter) {
+            match self
+                .output
+                .output_text(text, executable, &|| self.paste_keys(), allow_enter)
+            {
                 Ok(()) => return Ok(()),
                 Err(e) => format!("Pasting failed: {}.", reason(e)),
             }
@@ -813,7 +851,7 @@ impl App {
         // Enter does.
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.output
-            .output_segments(&[Segment::Text(line)], &self.paste_shortcut, false)
+            .output_segments(&[Segment::Text(line)], &|| self.paste_keys(), false)
             .map_err(|e| format!("The text could not be typed: {}. {problem}", reason(e)))?;
         if !self.told_typed_instead {
             self.told_typed_instead = true;
@@ -832,7 +870,11 @@ impl App {
         executable: &str,
         allow_enter: bool,
     ) -> std::result::Result<(), String> {
-        let Err(e) = self.output.output_text(text, executable, allow_enter) else {
+        let paste_keys = || self.paste_keys();
+        let Err(e) = self
+            .output
+            .output_text(text, executable, &paste_keys, allow_enter)
+        else {
             return Ok(());
         };
         tracing::warn!("[warning] Typing failed ({e}), trying clipboard...");
@@ -840,7 +882,7 @@ impl App {
         if !self.output.can_paste() {
             return Err(format!("{problem} {NO_KEYBOARD}"));
         }
-        crate::output::clipboard::paste_text(text)
+        crate::output::clipboard::paste_text(text, &paste_keys)
             .map_err(|e| format!("{problem} Pasting failed too: {}.", reason(e)))
     }
 
@@ -856,6 +898,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::output::PasteKeys;
     use crate::providers::llm::FormattingResult;
     use crate::providers::stt::{ModelInfo, ProviderHealth, TranscriptionResult};
     use crate::voice_commands::list::{KnownCommand, Source};
@@ -1005,26 +1048,46 @@ mod tests {
         prefers_paste: bool,
         paste_fails: bool,
         fails: bool,
+        /// The keys pressed for each paste.
+        pressed: Arc<Mutex<Vec<Shortcut>>>,
     }
 
     impl TextOutput for StubOutput {
-        fn output_text(&self, text: &str, _app: &str, allow_enter: bool) -> Result<()> {
+        fn output_text(
+            &self,
+            text: &str,
+            _app: &str,
+            paste_keys: &PasteKeys,
+            allow_enter: bool,
+        ) -> Result<()> {
             if self.paste_fails {
                 return Err(Error::Output("stub paste failure".to_string()));
+            }
+            if self.prefers_paste {
+                self.pressed
+                    .lock()
+                    .expect("not poisoned")
+                    .push(paste_keys());
             }
             // Marked, so a test can tell the ordinary path from segments.
             self.output_segments(
                 &[Segment::Text(format!("ordinary: {text}"))],
-                &Shortcut::default(),
+                paste_keys,
                 allow_enter,
             )
         }
         fn output_segments(
             &self,
             segments: &[Segment],
-            _keys: &Shortcut,
+            paste_keys: &PasteKeys,
             enter: bool,
         ) -> Result<()> {
+            for _ in segments.iter().filter(|part| **part == Segment::Paste) {
+                self.pressed
+                    .lock()
+                    .expect("not poisoned")
+                    .push(paste_keys());
+            }
             self.delivered
                 .lock()
                 .expect("not poisoned")
@@ -1522,19 +1585,158 @@ mod tests {
     #[tokio::test]
     async fn an_unusable_paste_shortcut_is_reported_on_reload_and_replaced() {
         let (mut app, _) = stub_app("", false);
-        for (setting, used, is_reported) in [
-            ("ctrl-shift-v", "ctrl+shift+v", true),
-            ("shift+insert", "shift+insert", false),
-            ("hyper+v", "ctrl+shift+v", true),
+        for (terminal, other, used, reported) in [
+            ("ctrl-shift-v", "ctrl+v", ["ctrl+shift+v", "ctrl+v"], 1),
+            ("shift+insert", "super+v", ["shift+insert", "super+v"], 0),
+            ("ctrl+shift+v", "hyper+v", ["ctrl+shift+v", "ctrl+v"], 1),
+            ("hyper+v", "v", ["ctrl+shift+v", "ctrl+v"], 2),
         ] {
             let mut config = Config::default();
-            config.voice_commands.paste_shortcut = setting.to_string();
+            config.voice_commands.paste_shortcut = terminal.to_string();
+            config.voice_commands.app_paste_shortcut = other.to_string();
             crate::notify::tests::take_sent();
             app.apply_config(config);
-            assert_eq!(Some(&app.paste_shortcut), Shortcut::parse(used).as_ref());
+            let shortcuts = &app.paste_shortcuts;
+            assert_eq!(
+                [&shortcuts.terminal, &shortcuts.app].map(Clone::clone),
+                used.map(|keys| Shortcut::parse(keys).expect("usable"))
+            );
             let sent = crate::notify::tests::take_sent();
-            assert_eq!(sent.len(), usize::from(is_reported), "{sent:?}");
-            assert!(sent.iter().all(|notice| notice.contains(setting)));
+            assert_eq!(sent.len(), reported, "{sent:?}");
+            assert!(sent.iter().all(|notice| notice.contains("paste_shortcut")));
+        }
+    }
+
+    /// A detector that reports each app in turn, then the last one for good.
+    struct FocusSequence(Mutex<Vec<&'static str>>);
+
+    impl WindowDetector for FocusSequence {
+        fn active_window(&self) -> Result<AppContext> {
+            let mut apps = self.0.lock().expect("not poisoned");
+            let app = if apps.len() > 1 {
+                apps.remove(0)
+            } else {
+                apps[0]
+            };
+            Ok(AppContext {
+                app_name: app.to_string(),
+                window_title: "Private title".to_string(),
+                executable: app.to_lowercase(),
+            })
+        }
+    }
+
+    const GHOSTTY: &str = "com.mitchellh.ghostty";
+    const EDITOR: &str = "com.system76.CosmicEdit";
+
+    fn keys(text: &str) -> Shortcut {
+        Shortcut::parse(text).expect("usable")
+    }
+
+    #[test]
+    fn each_app_gets_its_own_paste_keys() {
+        let (mut app, _) = stub_app("", false);
+        assert_eq!(app.paste_keys(), keys("ctrl+shift+v"));
+        for (focused, expected) in [
+            (GHOSTTY, "ctrl+shift+v"),
+            ("com.system76.CosmicTerm", "ctrl+shift+v"),
+            ("unknown", "ctrl+shift+v"),
+            ("", "ctrl+shift+v"),
+            (EDITOR, "ctrl+v"),
+            ("google-chrome", "ctrl+v"),
+        ] {
+            app.window_detector = Box::new(FocusSequence(Mutex::new(vec![focused])));
+            assert_eq!(app.paste_keys(), keys(expected), "{focused}");
+        }
+    }
+
+    /// The keys follow the focus; the text and Enter do not.
+    #[tokio::test]
+    async fn the_app_is_looked_up_again_for_each_paste() {
+        let (mut app, _) = stub_app("Slash details slash paste and slash paste.", false);
+        let output = StubOutput {
+            has_text: true,
+            ..StubOutput::default()
+        };
+        app.output = Box::new(output.clone());
+        app.window_detector = Box::new(FocusSequence(Mutex::new(vec![GHOSTTY, EDITOR, GHOSTTY])));
+        app.process_audio(NO_AUDIO).await;
+        assert_eq!(
+            *output.pressed.lock().expect("not poisoned"),
+            [keys("ctrl+v"), keys("ctrl+shift+v")]
+        );
+        let delivered = output.delivered.lock().expect("not poisoned");
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].0[0], text("/details "));
+        assert!(delivered[0].1);
+    }
+
+    #[tokio::test]
+    async fn text_for_a_clipboard_app_is_pasted_with_the_keys_of_the_app() {
+        for (focused, expected) in [("kitty", "ctrl+shift+v"), (EDITOR, "ctrl+v")] {
+            let (mut app, _) = stub_app("Hello.", false);
+            let output = StubOutput {
+                prefers_paste: true,
+                ..StubOutput::default()
+            };
+            app.output = Box::new(output.clone());
+            app.window_detector = Box::new(FocusSequence(Mutex::new(vec![focused])));
+            app.process_audio(NO_AUDIO).await;
+            assert_eq!(
+                *output.pressed.lock().expect("not poisoned"),
+                [keys(expected)]
+            );
+        }
+    }
+
+    /// LLM that records the system prompt.
+    struct PromptRecorder(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl LlmProvider for PromptRecorder {
+        async fn format(&self, prompt: &str, transcript: &str) -> Result<FormattingResult> {
+            let mut sent = self.0.lock().expect("not poisoned");
+            sent.push(format!("{prompt}{transcript}"));
+            Ok(FormattingResult {
+                text: "Hello.".to_string(),
+                duration_ms: 0,
+                tokens_used: None,
+                cost_estimate: None,
+            })
+        }
+        fn display_name(&self) -> &'static str {
+            "stub"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn requires_api_key(&self) -> bool {
+            false
+        }
+        async fn health_check(&self) -> Result<ProviderHealth> {
+            Ok(ProviderHealth {
+                ready: true,
+                message: String::new(),
+            })
+        }
+        fn available_models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_window_title_never_reaches_the_llm() {
+        for mode in ["auto", "standard", "code", "email", "chat"] {
+            let (mut app, _) = stub_app("hello there", false);
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            app.llm = Box::new(PromptRecorder(Arc::clone(&sent)));
+            app.window_detector = Box::new(FocusSequence(Mutex::new(vec![EDITOR])));
+            app.config.formatting.default_mode = mode.to_string();
+            app.process_audio(NO_AUDIO).await;
+            let sent = sent.lock().expect("not poisoned");
+            assert_eq!(sent.len(), 1, "{mode}");
+            assert!(sent[0].contains(EDITOR), "{mode}");
+            assert!(!sent[0].contains("Private title"), "{mode}");
         }
     }
 

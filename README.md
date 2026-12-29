@@ -281,7 +281,9 @@ custom_terms = ["Kubernetes", "GraphQL", "Claude"]
 [voice_commands]
 enabled = true
 source_host = ""                # SSH host whose ~/.claude skills and commands are known too
-paste_shortcut = "ctrl+shift+v" # pressed for "slash paste"
+paste_shortcut = "ctrl+shift+v" # keys that paste in terminals, or if the app is unknown
+app_paste_shortcut = "ctrl+v"   # keys that paste in every other app
+terminal_apps = ["ghostty", "CosmicTerm", "org.gnome.Terminal", "foot"] # shortened, see below
 ```
 
 ## Whisper models
@@ -359,7 +361,7 @@ A command later in a dictation is written out too: "try a slash talk" becomes "t
 
 A command name in a spoken path stays as you said it, so the cleanup can write the path: "src slash config slash app dot rs" is not a command. VoxForge takes it as a path when "dot" or "tilde" is next to the name, or when another "slash" that is no command follows or comes before it.
 
-Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. The same happens on Wayland without [access to `/dev/uinput`](#pasting-on-wayland). Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead. "Paste" must be in the same sentence as "slash", unless the dictation starts with it.
+Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses the [paste keys of the focused app](#paste-keys-per-app); it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. The same happens on Wayland without [access to `/dev/uinput`](#pasting-on-wayland). Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If a setting cannot be used, a notification says so at start and its default is pressed instead. "Paste" must be in the same sentence as "slash", unless the dictation starts with it.
 
 These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces. If typing fails part-way, a notification says so; `voxforge corrections list` shows the full text.
 
@@ -368,6 +370,12 @@ voxforge commands   # List the known names and where each comes from
 ```
 
 The names are Claude Code's built-in commands plus the skills and commands in `~/.claude`. Set `source_host` to add those of another computer; `ssh <host>` must work there without a password prompt. The list refreshes at start, every hour, and on `voxforge reload-config`. While the host cannot be reached, its last list is used.
+
+#### Paste keys per app
+
+Terminals paste with other keys than most apps. Right before it pastes, VoxForge looks up the focused app and presses `paste_shortcut` if the app is in `terminal_apps` or is not known, and `app_paste_shortcut` everywhere else. The same keys are used for `clipboard_apps`.
+
+An entry in `terminal_apps` is the app id that `voxforge test context` shows, or its last part: `ghostty` matches `com.mitchellh.ghostty`. Upper and lower case are the same, and `foot` does not match `football`. The default list has Ghostty, COSMIC Terminal, GNOME Terminal, Console and Ptyxis, Konsole, Yakuake, WezTerm, foot, kitty, Alacritty, xterm, Xfce Terminal, Tilix and Terminator. Your own list replaces it, so repeat the ones you use.
 
 ### Corrections
 
@@ -408,6 +416,10 @@ Wayland text input requires `wtype` and `wl-clipboard`:
 sudo apt install wtype wl-clipboard
 ```
 
+### Focused app
+
+VoxForge knows the focused app on Hyprland, Sway and COSMIC. On other Wayland desktops it sees only apps that run on XWayland; the rest are unknown. The app and its window title select the formatting mode when `default_mode = "auto"`, and the app selects the [paste keys](#paste-keys-per-app). The app name is part of the text sent to the formatting LLM. The window title never is.
+
 ### Pasting on Wayland
 
 VoxForge presses paste shortcuts, for "slash paste" and for `clipboard_apps`, on a virtual keyboard that it creates through `/dev/uinput`. To give the user who is logged in at the computer access to that device and nothing else:
@@ -420,7 +432,7 @@ Then restart the computer. Keep the number in the file name below 73: systemd's 
 
 Without this access, text for `clipboard_apps` is typed instead, on one line and without Enter. A notification says so the first time.
 
-The virtual keyboard uses US key positions, so on another layout choose a `paste_shortcut` whose key is in the same place, or `shift+insert`.
+The virtual keyboard uses US key positions, so on another layout choose paste shortcuts whose key is in the same place, or `shift+insert`.
 
 ### Cancelling auto-enter with Escape
 
@@ -439,7 +451,7 @@ src/
 ├── sidecar.rs        # vLLM child process lifecycle management
 ├── state.rs          # Dictation state machine
 ├── audio/            # Audio capture with pre-roll buffer and VAD
-├── context/          # Active window detection (Hyprland, Sway, X11)
+├── context/          # Active window detection (Hyprland, Sway, COSMIC, X11)
 ├── corrections.rs    # Correction history for few-shot learning
 ├── dictionary.rs     # Custom term management
 ├── format/           # LLM formatting prompts and fallback formatter

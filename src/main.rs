@@ -635,11 +635,18 @@ fn handle_test_action(action: TestAction, config: &config::Config) -> Result<()>
         }
         TestAction::Type => {
             let type_output = output::typing::TypingOutput::new(5, false, 0, vec![]);
-            output::TextOutput::output_text(&type_output, "Hello from VoxForge!", "", true)?;
+            output::TextOutput::output_text(
+                &type_output,
+                "Hello from VoxForge!",
+                "",
+                &output::clipboard::Shortcut::default,
+                true,
+            )?;
             println!("Typed: Hello from VoxForge!");
         }
         TestAction::Context => {
             let detector = context::create_window_detector();
+            detector.wait_until_ready(std::time::Duration::from_secs(3));
             let ctx = detector.active_window()?;
             println!("App:    {}", ctx.app_name);
             println!("Title:  {}", ctx.window_title);

@@ -5908,6 +5908,10 @@ dependencies = [
  "tracing-subscriber",
  "transcribe-rs",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
  "whisper-rs",
 ]
 

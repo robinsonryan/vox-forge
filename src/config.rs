@@ -444,9 +444,28 @@ pub struct VoiceCommandsConfig {
     #[serde(default)]
     pub source_host: String,
 
-    /// Keys that paste in the focused app, pressed for "slash paste".
+    /// Keys that paste in a terminal, or when the focused app is not known.
     #[serde(default = "default_paste_shortcut")]
     pub paste_shortcut: String,
+
+    /// Keys that paste in every other app.
+    #[serde(default = "default_app_paste_shortcut")]
+    pub app_paste_shortcut: String,
+
+    /// App ids of terminals: the whole id or its last part, in any case.
+    #[serde(default = "default_terminal_apps")]
+    pub terminal_apps: Vec<String>,
+}
+
+impl VoiceCommandsConfig {
+    /// Whether `app` is in `terminal_apps`. A name inside a longer word, like
+    /// "foot" in "football", does not count.
+    pub fn is_terminal(&self, app: &str) -> bool {
+        let last_part = app.rsplit(['.', '/']).next().unwrap_or(app);
+        self.terminal_apps.iter().any(|terminal| {
+            terminal.eq_ignore_ascii_case(app) || terminal.eq_ignore_ascii_case(last_part)
+        })
+    }
 }
 
 impl Default for VoiceCommandsConfig {
@@ -455,6 +474,8 @@ impl Default for VoiceCommandsConfig {
             enabled: true,
             source_host: String::new(),
             paste_shortcut: default_paste_shortcut(),
+            app_paste_shortcut: default_app_paste_shortcut(),
+            terminal_apps: default_terminal_apps(),
         }
     }
 }
@@ -645,6 +666,37 @@ fn default_max_examples() -> usize {
 
 fn default_paste_shortcut() -> String {
     "ctrl+shift+v".to_string()
+}
+
+fn default_app_paste_shortcut() -> String {
+    "ctrl+v".to_string()
+}
+
+fn default_terminal_apps() -> Vec<String> {
+    [
+        "ghostty",
+        "CosmicTerm",
+        "cosmic-term",
+        "org.gnome.Terminal",
+        "gnome-terminal",
+        "gnome-terminal-server",
+        "org.gnome.Console",
+        "Ptyxis",
+        "konsole",
+        "yakuake",
+        "wezterm",
+        "foot",
+        "footclient",
+        "kitty",
+        "Alacritty",
+        "xterm",
+        "xfce4-terminal",
+        "tilix",
+        "terminator",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 // ─── Impl ────────────────────────────────────────────────────────────
@@ -841,7 +893,70 @@ mod tests {
             assert!(voice.enabled);
             assert_eq!(voice.source_host, "");
             assert_eq!(voice.paste_shortcut, "ctrl+shift+v");
+            assert_eq!(voice.app_paste_shortcut, "ctrl+v");
+            assert!(voice.is_terminal("com.mitchellh.ghostty"));
         }
+    }
+
+    #[test]
+    fn an_older_voice_commands_section_keeps_its_values() {
+        let voice = toml::from_str::<Config>(
+            "[voice_commands]\nenabled = false\nsource_host = \"desk\"\n\
+             paste_shortcut = \"shift+insert\"\n",
+        )
+        .expect("deserialize")
+        .voice_commands;
+        assert!(!voice.enabled);
+        assert_eq!(voice.source_host, "desk");
+        assert_eq!(voice.paste_shortcut, "shift+insert");
+        assert_eq!(voice.app_paste_shortcut, "ctrl+v");
+        assert_eq!(voice.terminal_apps, default_terminal_apps());
+    }
+
+    #[test]
+    fn terminals_are_known_by_their_app_ids() {
+        let voice = VoiceCommandsConfig::default();
+        for app in [
+            "com.mitchellh.ghostty",
+            "com.system76.CosmicTerm",
+            "com.system76.cosmicterm",
+            "org.gnome.Terminal",
+            "org.gnome.Ptyxis",
+            "org.kde.konsole",
+            "org.wezfurlong.wezterm",
+            "foot",
+            "kitty",
+            "Alacritty",
+            "Gnome-terminal",
+            "XTerm",
+            "/usr/bin/kitty",
+        ] {
+            assert!(voice.is_terminal(app), "{app}");
+        }
+        for app in [
+            "com.system76.CosmicEdit",
+            "google-chrome",
+            "chrome-abcfoot-Default",
+            "football",
+            "org.barefoot.app",
+            "org.kittyhawk.Kittyhawk",
+            "",
+        ] {
+            assert!(!voice.is_terminal(app), "{app}");
+        }
+    }
+
+    #[test]
+    fn terminals_can_be_configured() {
+        let voice = toml::from_str::<Config>(
+            "[voice_commands]\nterminal_apps = [\"dev.warp.Warp\"]\n\
+             app_paste_shortcut = \"shift+insert\"\n",
+        )
+        .expect("deserialize")
+        .voice_commands;
+        assert!(voice.is_terminal("dev.warp.Warp"));
+        assert!(!voice.is_terminal("kitty"));
+        assert_eq!(voice.app_paste_shortcut, "shift+insert");
     }
 
     #[test]
