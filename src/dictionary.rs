@@ -67,8 +67,9 @@ const MAX_RUN_WORDS: usize = 4;
 /// A run of up to four words that equals a term once case, spaces and hyphens
 /// are ignored becomes the term ("CC stake" -> `CCStake`). Other punctuation
 /// inside the run must occur in the term too, so "it's" never becomes `ITS`.
-/// A single word is changed only if it has a hyphen or a capital after its
-/// first letter, so "sift" stays a verb when "Sift" is a term.
+/// A single word is changed only if it has a capital after its first letter or
+/// a hyphen the term lacks, so "sift" and "x-ray" stay as they are when "Sift"
+/// and "X-Ray" are terms.
 pub fn apply_terms(text: &str, terms: &[String]) -> String {
     let terms: Vec<(String, &str)> = terms
         .iter()
@@ -114,9 +115,10 @@ fn match_run<'a>(
     }
 
     let heard = core(span);
-    let is_plain_word =
-        run.len() == 1 && !heard.contains('-') && !heard.chars().skip(1).any(char::is_uppercase);
-    if is_plain_word {
+    // One word without inner capitals may be an ordinary word: a hyphen is then
+    // the only spelling difference that marks it as a term.
+    let is_plain = run.len() == 1 && !heard.chars().skip(1).any(char::is_uppercase);
+    if is_plain && !heard.contains('-') {
         return None;
     }
 
@@ -124,6 +126,7 @@ fn match_run<'a>(
     let mut candidates = terms
         .iter()
         .filter(|(k, t)| *k == key && !drops_punctuation(heard, t))
+        .filter(|(_, t)| !(is_plain && heard.to_lowercase() == core(t).to_lowercase()))
         .map(|(_, t)| *t);
     let term = candidates
         .clone()
@@ -183,10 +186,25 @@ fn edges(text: &str) -> (&str, &str) {
 }
 
 /// Whether replacing `heard` with `term` would lose punctuation other than a hyphen.
+///
+/// A mark before a space usually ends a clause, so the term must have it before
+/// a space too: "next. JS" is not `Next.js`, but "st. Mary" is `St. Mary`.
 fn drops_punctuation(heard: &str, term: &str) -> bool {
-    heard
-        .chars()
-        .any(|c| !c.is_alphanumeric() && !c.is_whitespace() && c != '-' && !term.contains(c))
+    let mut chars = heard.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c.is_whitespace() || c == '-' {
+            continue;
+        }
+        let kept = if chars.peek().is_some_and(|next| next.is_whitespace()) {
+            term.contains(&format!("{c} "))
+        } else {
+            term.contains(c)
+        };
+        if !kept {
+            return true;
+        }
+    }
+    false
 }
 
 /// Import terms from a newline-delimited text file.
@@ -568,5 +586,27 @@ mod tests {
         assert_eq!(apply(text, &[]), text);
         assert_eq!(apply(text, &["", "--"]), text);
         assert_eq!(apply("", &["Sift"]), "");
+    }
+
+    #[test]
+    fn apply_terms_does_not_cross_a_sentence_end_for_a_dotted_term() {
+        let terms = ["Next.js".to_string(), "St. Mary".to_string()];
+        let text = "what comes next. JS frameworks";
+        assert_eq!(apply_terms(text, &terms), text);
+        assert_eq!(apply_terms("use Next.JS now", &terms), "use Next.js now");
+        assert_eq!(
+            apply_terms("at st. Mary today", &terms),
+            "at St. Mary today"
+        );
+    }
+
+    #[test]
+    fn apply_terms_leaves_a_hyphenated_word_that_differs_only_in_case() {
+        let terms = ["X-Ray", "follow-up", "Tailscale", "harness-dev"].map(String::from);
+        for text in ["an x-ray today", "Follow-up is due"] {
+            assert_eq!(apply_terms(text, &terms), text);
+        }
+        assert_eq!(apply_terms("tail-scale", &terms), "Tailscale");
+        assert_eq!(apply_terms("on Harness-Dev", &terms), "on harness-dev");
     }
 }

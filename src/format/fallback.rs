@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 /// Applies basic cleanup when the cloud API is unavailable:
 /// 1. Remove common filler words
 /// 2. Collapse multiple spaces
-/// 3. Capitalize first character, unless the first word is one of `terms`
+/// 3. Capitalize first character, unless the text starts with one of `terms`
 /// 4. Ensure terminal punctuation
 pub fn format_fallback(text: &str, terms: &[String]) -> String {
     if text.is_empty() {
@@ -55,12 +55,14 @@ fn collapse_spaces(text: &str) -> String {
     MULTI_SPACE.replace_all(text, " ").to_string()
 }
 
-/// Whether the first word, trailing punctuation aside, is spelled as a term.
+/// Whether the text starts with a term, spelled exactly as in the dictionary.
 fn starts_with_term(text: &str, terms: &[String]) -> bool {
-    text.split_whitespace().next().is_some_and(|word| {
-        let bare = word.trim_end_matches(|c: char| !c.is_alphanumeric());
-        terms.iter().any(|term| [word, bare].contains(&term.trim()))
-    })
+    terms
+        .iter()
+        .map(|term| term.trim())
+        .filter(|term| !term.is_empty())
+        .filter_map(|term| text.strip_prefix(term))
+        .any(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-'))
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -304,5 +306,15 @@ mod tests {
     #[test]
     fn remove_fillers_removes_uh_huh() {
         assert_eq!(remove_fillers("uh huh that works"), " that works");
+    }
+
+    #[test]
+    fn fallback_keeps_a_leading_term_of_several_words() {
+        let terms = ["gRPC gateway".to_string(), "ddev".to_string()];
+        assert_eq!(
+            super::format_fallback("gRPC gateway is down", &terms),
+            "gRPC gateway is down."
+        );
+        assert_eq!(super::format_fallback("ddevice", &terms), "Ddevice.");
     }
 }

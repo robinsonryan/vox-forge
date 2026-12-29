@@ -337,7 +337,7 @@ voxforge reload-config           # apply CLI changes to a running daemon
 
 The list is `custom_terms` under `[dictionary]` in the config file, and the Dictionary tab in settings edits the same list. It works in two steps, with every speech engine:
 
-1. **Spelling pass.** Up to four words in a row that match a term, ignoring case, spaces and hyphens, become the term: "CC stake" → "CCStake", "D dev" → "ddev". This also works in raw mode and when the LLM is unavailable. Ordinary words that spell a term when joined are replaced too: with "Workday" in the list, "my work day" becomes "my Workday". Other punctuation blocks a match unless the term contains it, so "it's" never becomes "ITS". A single word is changed only if it has a hyphen or a capital after its first letter, so "SIFT" becomes "Sift" but "sift through the logs" stays as it is.
+1. **Spelling pass.** Up to four words in a row that match a term, ignoring case, spaces and hyphens, become the term: "CC stake" → "CCStake", "D dev" → "ddev". This also works in raw mode and when the LLM is unavailable. Ordinary words that spell a term when joined are replaced too: with "Workday" in the list, "my work day" becomes "my Workday". Other punctuation blocks a match unless the term contains it, so "it's" never becomes "ITS". A single word is changed only if it has a capital after its first letter or a hyphen the term lacks, so "SIFT" becomes "Sift" but "sift through the logs" stays as it is.
 2. **LLM cleanup.** The list goes into the formatting prompt, so the LLM can fix words that only sound like a term.
 
 ### Corrections
