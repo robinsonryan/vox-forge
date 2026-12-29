@@ -290,6 +290,10 @@ pub struct AudioConfig {
     #[serde(default = "default_silence_margin_db")]
     pub silence_margin_db: f64,
 
+    /// Upper limit for the auto-calibrated threshold (not the manual one).
+    #[serde(default = "default_silence_threshold_max_db")]
+    pub silence_threshold_max_db: f64,
+
     #[serde(default = "default_min_recording_ms")]
     pub min_recording_ms: u64,
 
@@ -312,6 +316,7 @@ impl Default for AudioConfig {
             silence_threshold_db: default_silence_threshold_db(),
             auto_silence_calibration: true,
             silence_margin_db: default_silence_margin_db(),
+            silence_threshold_max_db: default_silence_threshold_max_db(),
             min_recording_ms: default_min_recording_ms(),
             max_recording_s: default_max_recording_s(),
             silence_timeout_s: default_silence_timeout_s(),
@@ -548,6 +553,10 @@ fn default_silence_margin_db() -> f64 {
     10.0
 }
 
+fn default_silence_threshold_max_db() -> f64 {
+    -48.0
+}
+
 fn default_min_recording_ms() -> u64 {
     500
 }
@@ -745,6 +754,7 @@ mod tests {
         assert_eq!(config.hotkey.cancel, "Escape");
         assert_eq!(config.hotkey.mode, HotkeyMode::PushToTalk);
         assert_eq!(config.audio.silence_threshold_db, -40.0);
+        assert_eq!(config.audio.silence_threshold_max_db, -48.0);
         assert_eq!(config.audio.max_recording_s, 120);
         assert_eq!(config.output.method, "type");
         assert_eq!(config.output.keystroke_delay_ms, 5);
@@ -770,6 +780,14 @@ mod tests {
         );
         assert_eq!(deserialized.formatting.provider, config.formatting.provider);
         assert_eq!(deserialized.hotkey.mode, config.hotkey.mode);
+    }
+
+    #[test]
+    fn audio_config_without_threshold_max_loads_default() {
+        let config: Config =
+            toml::from_str("[audio]\nsilence_margin_db = 12.0\n").expect("deserialize");
+        assert_eq!(config.audio.silence_margin_db, 12.0);
+        assert_eq!(config.audio.silence_threshold_max_db, -48.0);
     }
 
     #[test]
