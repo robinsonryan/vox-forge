@@ -1,0 +1,211 @@
+{
+  "module": "dictation",
+  "reviewed_commit": "42e130a96611cdf411568b4691dbdff6efe163ea",
+  "findings": [
+    {
+      "id": 1,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 125,
+      "summary": "An ordinary word is rewritten when it differs from a term only by punctuation: \"it's\" becomes ITS, \"Robert's\" becomes Roberts, and the term a.m. rewrites \"am\".",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 2,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 84,
+      "summary": "Ordinary words that spell a term when joined are rewritten (\"work day\" becomes Workday, \"is a\" becomes ISA); nothing warns on add or import and the Dictionary tab help text is stale.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 3,
+      "severity": "minor",
+      "file": "src/format/fallback.rs",
+      "line": 33,
+      "summary": "In raw mode or when the LLM is down, the fallback capitalises the first character, so a lowercase term at the start of a dictation is misspelled again (ddev becomes Ddev).",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null,
+      "found_by": [
+        "fable",
+        "codex"
+      ],
+      "codex_id": 4,
+      "codex_run": "2026-12-29T17:46:28Z"
+    },
+    {
+      "id": 4,
+      "severity": "minor",
+      "file": "src/format/prompt.rs",
+      "line": 96,
+      "summary": "Tag stripping removes a transcript tag the speaker dictated when the cleaned text starts with the opening tag or ends with the closing one.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null,
+      "found_by": [
+        "fable",
+        "codex"
+      ],
+      "codex_id": 2,
+      "codex_run": "2026-12-29T17:46:28Z"
+    },
+    {
+      "id": 5,
+      "severity": "minor",
+      "file": "prompts/format_standard.txt",
+      "line": 1,
+      "summary": "The new opening paragraph of all four prompts says never drop a sentence or clause, which contradicts the correction and backtrack rules below it; the effect is unmeasured.",
+      "scope": "module",
+      "outcome": "declined",
+      "fixed_in": null,
+      "reason": "Measured 2026-12-29 (4 correction and 4 keep-everything cases x3 per prompt): standard and code obey corrections 12/12 and keep sentences 12/12 as written; adding an explicit exception did not fix chat/email corrections reliably and made code, chat and email drop sentences."
+    },
+    {
+      "id": 6,
+      "severity": "minor",
+      "file": "src/audio/capture.rs",
+      "line": 219,
+      "summary": "When calibration captures no audio, the fallback floor is flagged as capped, so the log and the recalibration notification say the room is loud when the microphone is silent.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 7,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 206,
+      "summary": "A word file saved with a byte-order mark imports its first comment line as a term, or stores the first term with an invisible character that is then typed into documents.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 8,
+      "severity": "minor",
+      "file": "src/app.rs",
+      "line": 408,
+      "summary": "No test fails if the cancel fix, the spelling-pass call or the transcript wrapping is removed, and the spelling pass has no non-ASCII or large-input test.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null
+    },
+    {
+      "id": 9,
+      "severity": "blocker",
+      "file": "src/app.rs",
+      "line": 240,
+      "summary": "Reloading during recording can leave the threshold above the configured cap indefinitely.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null,
+      "found_by": [
+        "codex"
+      ],
+      "codex_id": 1,
+      "codex_run": "2026-12-29T17:46:28Z",
+      "verified_by_run": false,
+      "failure_scenario": "Start with manual threshold -30 dB, begin recording, then reload configuration enabling automatic calibration with maximum -48 dB. Because recording is Some, calibration is skipped, but the new configuration is accepted. The threshold remains -30 dB for this and subsequent recordings, allowing quiet speech to trigger auto-stop.",
+      "evidence": "src/app.rs:238-245 updates the automatic threshold only when recording.is_none(); line 272 installs new_config regardless. The recording-start path at lines 345-363 does not perform deferred calibration or enforce the cap.",
+      "direction": "Immediately enforce the new cap when automatic mode is enabled, and defer any required measurement until capture is idle.",
+      "dimension": 1
+    },
+    {
+      "id": 10,
+      "severity": "major",
+      "file": "src/dictionary.rs",
+      "line": 111,
+      "summary": "Spelling matches can cross clause punctuation inside a whitespace-delimited word.",
+      "scope": "module",
+      "outcome": "open",
+      "fixed_in": null,
+      "reason": null,
+      "found_by": [
+        "codex"
+      ],
+      "codex_id": 3,
+      "codex_run": "2026-12-29T17:46:28Z",
+      "verified_by_run": false,
+      "failure_scenario": "With 'Tailscale' configured, 'tail,scale' becomes 'Tailscale', deleting the comma and merging separate items. Similarly, 'tail.Scale' is rewritten across its period.",
+      "evidence": "word_ranges splits only on whitespace. match_run checks clause endings only in before_last, which is empty for a one-word run. normalise then removes internal commas and periods, allowing the entire span to match.",
+      "direction": "Check clause boundaries throughout the candidate span before normalization, while retaining the intended handling of punctuation within legitimate names.",
+      "dimension": 1
+    },
+    {
+      "id": 11,
+      "severity": "major",
+      "file": "src/audio/capture.rs",
+      "line": 158,
+      "summary": "Audio-stream errors leave the active recording and recalibration guard in place.",
+      "scope": "module",
+      "outcome": "declined",
+      "fixed_in": null,
+      "reason": "Predates this change: a microphone unplugged mid-recording is already limited by the hotkey and the max length. Out of scope for this build.",
+      "found_by": [
+        "codex"
+      ],
+      "codex_id": 5,
+      "codex_run": "2026-12-29T17:46:28Z",
+      "verified_by_run": false,
+      "failure_scenario": "The microphone disconnects during recording after a speech-containing buffer. The callback reports an error but capture remains marked active. VAD repeatedly sees the unchanged buffer, while recalibration is rejected until the hotkey or maximum duration stops recording.",
+      "evidence": "The stream-error callback at src/audio/capture.rs:158-160 only logs. It does not notify the daemon or clear capture state. src/app.rs:220-222 rejects recalibration whenever recording is Some; recording cleanup occurs only in the stop and Notify arms.",
+      "direction": "Propagate capture errors to the daemon, stop and clear the active recording, and provide an explicit recovery path for the failed stream.",
+      "dimension": 1
+    },
+    {
+      "id": 12,
+      "severity": "minor",
+      "file": "src/cli.rs",
+      "line": 299,
+      "summary": "The new import command lacks the required boundary and concurrent-input tests.",
+      "scope": "module",
+      "outcome": "declined",
+      "fixed_in": null,
+      "reason": "Import is a single-user CLI command over a small text file; the reachable cases (comments, duplicates, missing file, byte-order mark) are tested. Simultaneous imports are not a real use.",
+      "found_by": [
+        "codex"
+      ],
+      "codex_id": 6,
+      "codex_run": "2026-12-29T17:46:28Z",
+      "verified_by_run": false,
+      "failure_scenario": "An empty file, a very large file, invalid UTF-8, simultaneous imports, or a permission-denied file reaches the new command without a test establishing its outcome or preservation of existing configuration.",
+      "evidence": "The CLI test covers only parsing a normal filename. Inspection of src/dictionary.rs:322-384 found round-trip, mixed blank-line/duplicate, nonexistent-file and comment tests, but none of these input classes. No test exercises the import-and-save command path in src/main.rs:463-466.",
+      "direction": "Add behavioral coverage for those reachable classes, asserting persisted results and unchanged configuration after failures; exercise simultaneous imports against the same configuration.",
+      "dimension": 5
+    }
+  ],
+  "engines": [
+    {
+      "engine": "fable",
+      "status": "reviewed"
+    },
+    {
+      "engine": "codex",
+      "status": "reviewed",
+      "model": "gpt-6-astra",
+      "effort": "high",
+      "tokens": {
+        "input": 414955,
+        "cached_input": 329632,
+        "output": 5409,
+        "reasoning": 2359
+      },
+      "seconds": 154.2,
+      "reviewed_commit": "42e130a96611cdf411568b4691dbdff6efe163ea",
+      "run_at": "2026-12-29T17:46:28Z"
+    }
+  ]
+}
