@@ -203,12 +203,12 @@ fn cached_names(cache: &Path, host: &str) -> Vec<String> {
         .collect()
 }
 
-fn store_names(cache: &Path, host: &str, names: Vec<String>) -> Result<()> {
+async fn store_names(cache: &Path, host: &str, names: Vec<String>) -> Result<()> {
     let cached = RemoteCache {
         host: host.to_string(),
         names,
     };
-    std::fs::write(cache, serde_json::to_string(&cached)?)?;
+    tokio::fs::write(cache, serde_json::to_string(&cached)?).await?;
     Ok(())
 }
 
@@ -230,12 +230,31 @@ fn ssh_args(host: &str) -> Option<[&str; 8]> {
     ])
 }
 
+/// How the SSH host is asked. Tests put a stand-in program in place of `ssh`.
+struct Ssh {
+    program: &'static str,
+    /// Arguments before those of [`ssh_args`].
+    leading_args: Vec<String>,
+    time_limit: Duration,
+}
+
+impl Default for Ssh {
+    fn default() -> Self {
+        Self {
+            program: "ssh",
+            leading_args: Vec::new(),
+            time_limit: REMOTE_TIMEOUT,
+        }
+    }
+}
+
 /// Ask the SSH host for its names.
-async fn fetch_names(host: &str) -> Result<Vec<String>> {
+async fn fetch_names(ssh: &Ssh, host: &str) -> Result<Vec<String>> {
     let args = ssh_args(host).ok_or_else(|| {
         Error::Config(format!("voice_commands.source_host \"{host}\" is invalid"))
     })?;
-    let mut child = tokio::process::Command::new("ssh")
+    let mut child = tokio::process::Command::new(ssh.program)
+        .args(&ssh.leading_args)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -253,7 +272,7 @@ async fn fetch_names(host: &str) -> Result<Vec<String>> {
         }
         Ok::<_, Error>((bytes, child.wait().await?))
     };
-    let (bytes, status) = tokio::time::timeout(REMOTE_TIMEOUT, listing)
+    let (bytes, status) = tokio::time::timeout(ssh.time_limit, listing)
         .await
         .map_err(|_| Error::Platform("ssh took too long".to_string()))??;
     names_from_listing(status.code(), &String::from_utf8_lossy(&bytes))
@@ -282,6 +301,10 @@ impl CommandList {
     /// Start the background task that refreshes the list now, every hour, and
     /// on [`CommandList::refresh`].
     pub fn spawn(config: VoiceCommandsConfig, paths: ListPaths) -> Self {
+        Self::spawn_with(config, paths, Ssh::default())
+    }
+
+    fn spawn_with(config: VoiceCommandsConfig, paths: ListPaths, ssh: Ssh) -> Self {
         let (config_tx, mut config_rx) = watch::channel(config);
         let (names_tx, names_rx) = watch::channel(Vec::new());
         tokio::spawn(async move {
@@ -292,9 +315,10 @@ impl CommandList {
                     publish(&names_tx, &config, &paths).await;
                     if !config.source_host.is_empty() {
                         let host = &config.source_host;
-                        let stored = fetch_names(host)
-                            .await
-                            .and_then(|names| store_names(&paths.cache, host, names));
+                        let stored = match fetch_names(&ssh, host).await {
+                            Ok(names) => store_names(&paths.cache, host, names).await,
+                            Err(e) => Err(e),
+                        };
                         match stored {
                             Ok(()) => publish(&names_tx, &config, &paths).await,
                             Err(e) => tracing::warn!(
@@ -387,6 +411,15 @@ mod tests {
         }
     }
 
+    /// A shell script in place of `ssh`; its `$*` are the arguments for `ssh`.
+    fn stand_in(script: &str) -> Ssh {
+        Ssh {
+            program: "sh",
+            leading_args: ["-c", script, "ssh"].map(String::from).to_vec(),
+            ..Ssh::default()
+        }
+    }
+
     fn source_of(commands: &[KnownCommand], name: &str) -> Option<Source> {
         let mut found = commands.iter().filter(|c| c.name == name);
         let source = found.next().map(|c| c.source.clone());
@@ -417,11 +450,13 @@ mod tests {
         assert_eq!(commands.len(), BUILT_IN.len());
     }
 
-    #[test]
-    fn the_last_good_remote_list_is_used_for_its_own_host_only() {
+    #[tokio::test]
+    async fn the_last_good_remote_list_is_used_for_its_own_host_only() {
         let (_dir, paths) = setup();
         let names = ["queue", "details", "review", "bad name", "$(x)"].map(String::from);
-        store_names(&paths.cache, "dev", names.to_vec()).expect("store");
+        store_names(&paths.cache, "dev", names.to_vec())
+            .await
+            .expect("store");
 
         let commands = known_commands(&with_host("dev"), &paths);
         let remote = Some(Source::Remote("dev".to_string()));
@@ -473,18 +508,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_refresh_keeps_the_old_list_and_a_reload_updates_it() {
+    async fn the_host_is_asked_and_its_answer_checked() {
+        let ssh = stand_in(
+            "case \"$*\" in *'BatchMode=yes'*' -- dev find '*) echo .claude/skills/queue/SKILL.md;; esac",
+        );
+        let names = fetch_names(&ssh, "dev").await.expect("a good listing");
+        assert_eq!(names, ["queue"]);
+
+        let ssh = stand_in("echo .claude/skills/queue/SKILL.md; exit 255");
+        assert!(fetch_names(&ssh, "dev").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_slow_host_is_given_up_and_its_ssh_is_ended() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 20", pid_file.display());
+        let ssh = Ssh {
+            time_limit: Duration::from_millis(300),
+            ..stand_in(&script)
+        };
+        let error = fetch_names(&ssh, "dev").await.expect_err("too slow");
+        assert!(error.to_string().contains("took too long"), "{error}");
+
+        let pid = std::fs::read_to_string(pid_file).expect("the stand-in ran");
+        let is_running = async || {
+            tokio::process::Command::new("sh")
+                .args(["-c", "kill -0 \"$1\"", "sh", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .expect("sh runs")
+                .success()
+        };
+        let ended = async {
+            while is_running().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("ssh is ended");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_listing_is_refused() {
+        // Every line is a good name, so only the size limit can refuse it.
+        let script = |bytes: u64| {
+            stand_in(&format!(
+                "yes .claude/commands/queue.md | head -c {bytes}; exit $?"
+            ))
+        };
+        let listing = fetch_names(&script(MAX_REMOTE_BYTES / 2), "dev").await;
+        assert!(listing.is_ok(), "{listing:?}");
+        let error = fetch_names(&script(MAX_REMOTE_BYTES * 3), "dev")
+            .await
+            .expect_err("too long");
+        assert!(error.to_string().contains("exit code"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_good_listing_is_published_and_kept() {
         let (_dir, paths) = setup();
-        // "-dev" is refused before ssh runs, like a host that cannot be reached.
-        store_names(&paths.cache, "-dev", vec!["queue".to_string()]).expect("store");
-        let mut list = CommandList::spawn(with_host("-dev"), paths.clone());
+        let ssh = stand_in("echo .claude/skills/queue/SKILL.md");
+        let mut list = CommandList::spawn_with(with_host("dev"), paths.clone(), ssh);
+        let published = list
+            .names
+            .wait_for(|names| source_of(names, "queue").is_some());
+        tokio::time::timeout(Duration::from_secs(5), published)
+            .await
+            .expect("published in time")
+            .expect("still running");
+        assert_eq!(cached_names(&paths.cache, "dev"), ["queue"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_old_list_and_a_reload_updates_it() {
+        let (dir, paths) = setup();
+        store_names(&paths.cache, "dev", vec!["queue".to_string()])
+            .await
+            .expect("store");
+        let asked = dir.path().join("asked");
+        let ssh = stand_in(&format!("echo >> '{}'; exit 255", asked.display()));
+        let mut list = CommandList::spawn_with(with_host("dev"), paths.clone(), ssh);
         list.names.changed().await.expect("first list");
         assert!(source_of(&list.current(), "queue").is_some());
 
         add_file(&paths, "skills/talk/SKILL.md");
         assert_eq!(source_of(&list.current(), "talk"), None);
-        list.refresh(&with_host("-dev"));
+        // Handled after the first refresh, so after the host has failed once.
+        list.refresh(&with_host("dev"));
         list.names.changed().await.expect("second list");
+        assert!(asked.exists());
         let commands = list.current();
         assert_eq!(source_of(&commands, "talk"), Some(Source::Local));
         assert!(source_of(&commands, "queue").is_some());
