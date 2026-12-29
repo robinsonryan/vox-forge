@@ -8,6 +8,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
 use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
+use crate::hotkey::Modifier;
 
 // ─── Events ──────────────────────────────────────────────────────────
 
@@ -126,14 +127,12 @@ pub fn parse_hotkey(s: &str) -> Result<HotKey> {
     let mut key_code = None;
 
     for part in &parts {
-        match part.to_lowercase().as_str() {
-            "alt" => modifiers |= Modifiers::ALT,
-            "shift" => modifiers |= Modifiers::SHIFT,
-            "control" | "ctrl" => modifiers |= Modifiers::CONTROL,
-            "super" | "win" | "meta" => modifiers |= Modifiers::SUPER,
-            other => {
-                key_code = Some(parse_key_code(other)?);
-            }
+        match Modifier::from_name(part) {
+            Some(Modifier::Alt) => modifiers |= Modifiers::ALT,
+            Some(Modifier::Shift) => modifiers |= Modifiers::SHIFT,
+            Some(Modifier::Ctrl) => modifiers |= Modifiers::CONTROL,
+            Some(Modifier::Super) => modifiers |= Modifiers::SUPER,
+            None => key_code = Some(parse_key_code(&part.to_lowercase())?),
         }
     }
 

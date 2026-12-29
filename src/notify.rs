@@ -8,7 +8,17 @@
 ///
 /// Uses a background thread to avoid nested runtime conflicts when
 /// `notify-rust` calls `zbus::block_on()` internally.
+///
+/// In tests nothing is shown; [`tests::take_sent`] returns the texts instead.
 pub fn notify(title: &str, body: &str) {
+    #[cfg(test)]
+    tests::record(title, body);
+    #[cfg(not(test))]
+    show(title, body);
+}
+
+#[cfg(not(test))]
+fn show(title: &str, body: &str) {
     let title = title.to_string();
     let body = body.to_string();
     std::thread::spawn(move || {
@@ -48,7 +58,22 @@ pub fn notify_ready() {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(title: &str, body: &str) {
+        SENT.with_borrow_mut(|sent| sent.push(format!("{title}: {body}")));
+    }
+
+    /// The notifications of the current test thread since the last call.
+    pub fn take_sent() -> Vec<String> {
+        SENT.take()
+    }
+
     #[test]
     fn notify_error_formats_reason() {
         let reason = "microphone not found";

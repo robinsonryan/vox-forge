@@ -10,9 +10,10 @@ use crate::audio::vad::Calibration;
 use crate::config::{AudioConfig, Config};
 use crate::context::WindowDetector;
 use crate::corrections::CorrectionLog;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::format::prompt::{self, FormattingMode};
 use crate::hotkey::listener::HotkeyEvent;
+use crate::output::clipboard::Shortcut;
 use crate::output::{Segment, TextOutput};
 use crate::providers::llm::LlmProvider;
 use crate::providers::stt::SttProvider;
@@ -107,6 +108,30 @@ fn stop_reason(event: &DictationEvent) -> Option<&'static str> {
     }
 }
 
+/// The shortcut that pastes. An unusable setting is reported now, not when a
+/// dictation needs it, and the default is used instead.
+fn paste_shortcut(setting: &str) -> Shortcut {
+    Shortcut::parse(setting).unwrap_or_else(|| {
+        let warning = format!(
+            "voice_commands.paste_shortcut \"{setting}\" cannot be used. \
+             \"slash paste\" presses ctrl+shift+v instead."
+        );
+        tracing::warn!("[warning] {warning}");
+        crate::notify::notify("VoxForge", &warning);
+        Shortcut::default()
+    })
+}
+
+/// Notification text when a slash command or paste was not delivered in full.
+fn undelivered_message(error: &Error, is_logged: bool) -> String {
+    let place = if is_logged {
+        "Its text is in the corrections file: run \"voxforge corrections list\"."
+    } else {
+        "Its text could not be saved to the corrections file either."
+    };
+    format!("The dictation was not fully typed. {place} ({error})")
+}
+
 /// Core application that runs the dictation pipeline.
 pub struct App {
     config: Config,
@@ -116,6 +141,8 @@ pub struct App {
     output: Box<dyn TextOutput>,
     correction_log: CorrectionLog,
     commands: CommandList,
+    /// From `config.voice_commands.paste_shortcut`.
+    paste_shortcut: Shortcut,
     state_machine: DictationStateMachine,
     tray: Option<TrayHandle>,
     /// Set by the toggle press that started the current dictation.
@@ -144,6 +171,7 @@ impl App {
         tray: Option<TrayHandle>,
     ) -> Self {
         Self {
+            paste_shortcut: paste_shortcut(&config.voice_commands.paste_shortcut),
             config,
             stt,
             llm,
@@ -155,6 +183,13 @@ impl App {
             tray,
             skip_enter: false,
         }
+    }
+
+    /// Use a configuration reloaded from disk.
+    fn apply_config(&mut self, config: Config) {
+        self.paste_shortcut = paste_shortcut(&config.voice_commands.paste_shortcut);
+        self.commands.refresh(&config.voice_commands);
+        self.config = config;
     }
 
     async fn set_tray_state(&self, state: TrayState) {
@@ -323,8 +358,7 @@ impl App {
                                                 new_config.audio.silence_timeout_s
                                             );
                                         }
-                                        self.config = new_config;
-                                        self.commands.refresh(&self.config.voice_commands);
+                                        self.apply_config(new_config);
                                     }
                                     Err(e) => {
                                         tracing::error!("Failed to reload config: {e}");
@@ -532,18 +566,22 @@ impl App {
             });
 
         // Step 4: Output
-        if spoken.is_ordinary() {
+        let delivered = if spoken.is_ordinary() {
             self.output_text(&formatted, &context.executable, !self.skip_enter)
                 .await;
+            Ok(())
         } else {
             let delivery = self.delivery(&spoken, &formatted);
-            self.deliver(&delivery).await;
-        }
+            self.deliver(&delivery).await
+        };
 
         // Log the dictation for corrections
-        let _ = self
+        let logged = self
             .correction_log
             .log_dictation(&transcript, &formatted, &context.app_name);
+        if let Err(e) = delivered {
+            crate::notify::notify_error(&undelivered_message(&e, logged.is_ok()));
+        }
     }
 
     async fn transcribe(&mut self, buffer: &crate::audio::capture::AudioBuffer) -> Option<String> {
@@ -698,25 +736,25 @@ impl App {
         delivery
     }
 
-    async fn deliver(&mut self, delivery: &Delivery) {
+    /// Type and paste. There is no clipboard fallback for a failure: it would
+    /// replace what the user meant to paste.
+    async fn deliver(&mut self, delivery: &Delivery) -> Result<()> {
         tracing::info!("[typing] Outputting slash command or paste...");
         for notice in &delivery.notices {
             tracing::warn!("[warning] {notice}");
             crate::notify::notify("VoxForge", notice);
         }
-        match self.output.output_segments(
+        let result = self.output.output_segments(
             &delivery.segments,
-            &self.config.voice_commands.paste_shortcut,
+            &self.paste_shortcut,
             delivery.allow_enter,
-        ) {
+        );
+        match &result {
             Ok(()) => tracing::info!("[done] Output complete"),
-            // No clipboard fallback: it would replace what is there to paste.
-            Err(e) => {
-                tracing::error!("[error] Output failed: {e}");
-                crate::notify::notify_error(&e.to_string());
-            }
+            Err(e) => tracing::error!("[error] Output failed: {e}"),
         }
         self.finish_output().await;
+        result
     }
 
     async fn output_text(&mut self, formatted: &str, executable: &str, allow_enter: bool) {
@@ -886,6 +924,7 @@ mod tests {
     struct StubOutput {
         delivered: Arc<Mutex<Vec<Delivered>>>,
         has_text: bool,
+        fails: bool,
     }
 
     impl TextOutput for StubOutput {
@@ -893,15 +932,23 @@ mod tests {
             // Marked, so a test can tell the ordinary path from segments.
             self.output_segments(
                 &[Segment::Text(format!("ordinary: {text}"))],
-                "",
+                &Shortcut::default(),
                 allow_enter,
             )
         }
-        fn output_segments(&self, segments: &[Segment], _keys: &str, enter: bool) -> Result<()> {
+        fn output_segments(
+            &self,
+            segments: &[Segment],
+            _keys: &Shortcut,
+            enter: bool,
+        ) -> Result<()> {
             self.delivered
                 .lock()
                 .expect("not poisoned")
                 .push((segments.to_vec(), enter));
+            if self.fails {
+                return Err(Error::Output("stub failure".to_string()));
+            }
             Ok(())
         }
         fn clipboard_has_text(&self) -> bool {
@@ -1148,6 +1195,60 @@ mod tests {
                 *output.delivered.lock().expect("not poisoned"),
                 [(segments, false)]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_says_where_the_text_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (log, expected) in [
+            (
+                dir.path().join("corrections.jsonl"),
+                "run \"voxforge corrections list\"",
+            ),
+            // A folder, so nothing can be written there.
+            (dir.path().to_path_buf(), "could not be saved"),
+        ] {
+            let (mut app, _) = stub_app("Slash details slash paste.", false);
+            let output = StubOutput {
+                has_text: true,
+                fails: true,
+                ..StubOutput::default()
+            };
+            app.output = Box::new(output.clone());
+            app.correction_log = CorrectionLog::new(log.clone());
+            crate::notify::tests::take_sent();
+            app.process_audio(NO_AUDIO).await;
+
+            let sent = crate::notify::tests::take_sent();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains("not fully typed"), "{sent:?}");
+            assert!(sent[0].contains(expected), "{sent:?}");
+            assert_eq!(output.delivered.lock().expect("not poisoned").len(), 1);
+            assert_eq!(*app.state_machine.state(), DictationState::Idle);
+            if log.is_file() {
+                let entries = app.correction_log.list_recent(1).expect("logged");
+                assert_eq!(entries[0].formatted, "/details [[PASTE]]");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unusable_paste_shortcut_is_reported_on_reload_and_replaced() {
+        let (mut app, _) = stub_app("", false);
+        for (setting, used, is_reported) in [
+            ("ctrl-shift-v", "ctrl+shift+v", true),
+            ("shift+insert", "shift+insert", false),
+            ("hyper+v", "ctrl+shift+v", true),
+        ] {
+            let mut config = Config::default();
+            config.voice_commands.paste_shortcut = setting.to_string();
+            crate::notify::tests::take_sent();
+            app.apply_config(config);
+            assert_eq!(Some(&app.paste_shortcut), Shortcut::parse(used).as_ref());
+            let sent = crate::notify::tests::take_sent();
+            assert_eq!(sent.len(), usize::from(is_reported), "{sent:?}");
+            assert!(sent.iter().all(|notice| notice.contains(setting)));
         }
     }
 

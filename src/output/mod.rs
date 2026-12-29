@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod typing;
 
 use crate::error::Result;
+use clipboard::Shortcut;
 
 /// A piece of a dictation, in the order it is delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +30,14 @@ pub trait TextOutput: Send + Sync {
     fn output_text(&self, text: &str, app_executable: &str, allow_enter: bool) -> Result<()>;
 
     /// Deliver `segments` in order, then auto-enter once under the same rule.
+    /// A step that fails ends the delivery: nothing after it, and no Enter.
     ///
     /// Always types, also in clipboard-preferred apps: pasting the typed parts
     /// would overwrite the clipboard that a [`Segment::Paste`] needs.
     fn output_segments(
         &self,
         segments: &[Segment],
-        paste_shortcut: &str,
+        paste_shortcut: &Shortcut,
         allow_enter: bool,
     ) -> Result<()>;
 

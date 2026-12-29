@@ -76,28 +76,15 @@ impl super::TextOutput for TypingOutput {
     fn output_segments(
         &self,
         segments: &[Segment],
-        paste_shortcut: &str,
+        paste_shortcut: &Shortcut,
         allow_enter: bool,
     ) -> Result<()> {
-        // Checked before anything is typed, but only when it is needed.
-        let shortcut = Shortcut::parse(paste_shortcut);
-        if shortcut.is_none() && segments.contains(&Segment::Paste) {
-            return Err(Error::Config(format!(
-                "voice_commands.paste_shortcut \"{paste_shortcut}\" is invalid"
-            )));
-        }
-        for step in steps(segments, self.auto_enter && allow_enter) {
-            match step {
-                Step::Type(text) => self.type_text(text)?,
-                Step::Paste => {
-                    if let Some(shortcut) = &shortcut {
-                        shortcut.press()?;
-                    }
-                }
-                Step::Enter => self.auto_enter()?,
-            }
-        }
-        Ok(())
+        let enter = self.auto_enter && allow_enter;
+        perform_steps(segments, enter, |step| match step {
+            Step::Type(text) => self.type_text(text),
+            Step::Paste => paste_shortcut.press(),
+            Step::Enter => self.auto_enter(),
+        })
     }
 
     fn clipboard_has_text(&self) -> bool {
@@ -126,6 +113,16 @@ fn steps(segments: &[Segment], enter: bool) -> Vec<Step<'_>> {
         steps.push(Step::Enter);
     }
     steps
+}
+
+/// Perform the steps in order and stop at the first that fails, so that Enter
+/// never follows an incomplete text.
+fn perform_steps<'a>(
+    segments: &'a [Segment],
+    enter: bool,
+    perform: impl FnMut(Step<'a>) -> Result<()>,
+) -> Result<()> {
+    steps(segments, enter).into_iter().try_for_each(perform)
 }
 
 /// Send a Return keypress.
@@ -273,16 +270,27 @@ fn type_x11(text: &str, delay_ms: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::TextOutput;
 
     #[test]
-    fn an_invalid_paste_shortcut_stops_before_anything_is_typed() {
-        let output = TypingOutput::new(0, false, 0, vec![]);
-        let segments = [Segment::Text("a ".to_string()), Segment::Paste];
-        let error = output
-            .output_segments(&segments, "hyper+v", true)
-            .expect_err("invalid shortcut");
-        assert!(error.to_string().contains("hyper+v"));
+    fn a_failed_step_ends_the_delivery_without_enter() {
+        let segments = [
+            Segment::Text("a ".to_string()),
+            Segment::Paste,
+            Segment::Text(" b".to_string()),
+        ];
+        let all = [Step::Type("a "), Step::Paste, Step::Type(" b"), Step::Enter];
+        for failing in 0..all.len() {
+            let mut performed = Vec::new();
+            let result = perform_steps(&segments, true, |step| {
+                performed.push(step);
+                if performed.len() > failing {
+                    return Err(Error::Output("stub failure".to_string()));
+                }
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(performed, all[..=failing]);
+        }
     }
 
     #[test]

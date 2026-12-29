@@ -354,9 +354,9 @@ Start a dictation with "slash" to run a Claude Code command:
 - Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly, and never after "splash".
 - If no command clearly matches, a very similar name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
 
-Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`.
+Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead.
 
-These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces.
+These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces. If typing fails part-way, a notification says so; `voxforge corrections list` shows the full text.
 
 ```bash
 voxforge commands   # List the known names and where each comes from

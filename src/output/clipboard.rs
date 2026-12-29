@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::hotkey::Modifier;
 
 /// Paste `text` via the system clipboard and a simulated Ctrl+V keystroke.
 pub fn paste_text(text: &str) -> Result<()> {
@@ -121,8 +122,7 @@ fn paste_x11(text: &str) -> Result<()> {
 /// The keys that paste in the focused app.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shortcut {
-    /// Named as `wtype` names them: `ctrl`, `shift`, `alt`, `logo`.
-    modifiers: Vec<&'static str>,
+    modifiers: Vec<Modifier>,
     key: ShortcutKey,
 }
 
@@ -130,6 +130,16 @@ pub struct Shortcut {
 enum ShortcutKey {
     Char(char),
     Insert,
+}
+
+/// `ctrl+shift+v`, which pastes in terminals and most apps.
+impl Default for Shortcut {
+    fn default() -> Self {
+        Self {
+            modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+            key: ShortcutKey::Char('v'),
+        }
+    }
 }
 
 impl Shortcut {
@@ -140,13 +150,7 @@ impl Shortcut {
         let (modifiers, key) = text.rsplit_once('+')?;
         let modifiers = modifiers
             .split('+')
-            .map(|name| match name.trim() {
-                "ctrl" | "control" => Some("ctrl"),
-                "shift" => Some("shift"),
-                "alt" => Some("alt"),
-                "super" | "logo" | "win" | "cmd" => Some("logo"),
-                _ => None,
-            })
+            .map(|name| Modifier::from_name(name.trim()))
             .collect::<Option<Vec<_>>>()?;
         let mut chars = key.trim().chars();
         let key = match (chars.next()?, chars.next()) {
@@ -179,8 +183,14 @@ impl Shortcut {
             ShortcutKey::Char(c) => c.to_string(),
             ShortcutKey::Insert => "Insert".to_string(),
         };
-        let hold = self.modifiers.iter().flat_map(|name| ["-M", name]);
-        let release = self.modifiers.iter().rev().flat_map(|name| ["-m", name]);
+        let names = self.modifiers.iter().map(|modifier| match modifier {
+            Modifier::Ctrl => "ctrl",
+            Modifier::Shift => "shift",
+            Modifier::Alt => "alt",
+            Modifier::Super => "logo",
+        });
+        let hold = names.clone().flat_map(|name| ["-M", name]);
+        let release = names.rev().flat_map(|name| ["-m", name]);
         hold.chain(["-k", key.as_str()])
             .chain(release)
             .map(String::from)
@@ -192,11 +202,11 @@ impl Shortcut {
 
         let mut enigo = Enigo::new(&Settings::default())
             .map_err(|e| Error::Output(format!("Failed to create enigo: {e}")))?;
-        let modifiers = self.modifiers.iter().map(|name| match *name {
-            "ctrl" => Key::Control,
-            "shift" => Key::Shift,
-            "alt" => Key::Alt,
-            _ => Key::Meta,
+        let modifiers = self.modifiers.iter().map(|modifier| match modifier {
+            Modifier::Ctrl => Key::Control,
+            Modifier::Shift => Key::Shift,
+            Modifier::Alt => Key::Alt,
+            Modifier::Super => Key::Meta,
         });
         let key = match self.key {
             ShortcutKey::Char(c) => Key::Unicode(c),
@@ -260,6 +270,26 @@ mod tests {
         );
         assert_eq!(args("Shift + Insert"), "-M shift -k Insert -m shift");
         assert_eq!(args("Super+V"), "-M logo -k v -m logo");
+    }
+
+    #[test]
+    fn the_default_shortcut_is_the_default_setting() {
+        let setting = crate::config::VoiceCommandsConfig::default().paste_shortcut;
+        assert_eq!(Shortcut::parse(&setting), Some(Shortcut::default()));
+    }
+
+    #[test]
+    fn both_shortcut_settings_accept_the_same_modifier_words() {
+        for name in [
+            "ctrl", "Control", "shift", "alt", "super", "win", "Meta", "cmd", "logo",
+        ] {
+            let setting = format!("{name}+v");
+            assert!(Shortcut::parse(&setting).is_some(), "{setting}");
+            assert!(
+                crate::hotkey::listener::parse_hotkey(&setting).is_ok(),
+                "{setting}"
+            );
+        }
     }
 
     #[test]
