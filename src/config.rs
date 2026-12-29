@@ -515,7 +515,7 @@ fn default_formatting_provider() -> String {
 }
 
 fn default_formatting_timeout_ms() -> u64 {
-    3000
+    8000
 }
 
 fn default_formatting_mode() -> String {
@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(config.general.log_level, "info");
         assert_eq!(config.transcription.provider, "whisper_local");
         assert_eq!(config.formatting.provider, "anthropic");
-        assert_eq!(config.formatting.timeout_ms, 3000);
+        assert_eq!(config.formatting.timeout_ms, 8000);
         assert_eq!(config.hotkey.toggle, "Alt+Shift+D");
         assert_eq!(config.hotkey.cancel, "Escape");
         assert_eq!(config.hotkey.mode, HotkeyMode::PushToTalk);

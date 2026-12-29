@@ -250,6 +250,7 @@ venv_path = "~/.local/share/voxforge/vllm-env"
 [formatting]
 provider = "anthropic"  # or "openai"
 default_mode = "auto"   # auto, code, email, chat, raw
+timeout_ms = 8000       # LLM time limit; after it, basic local cleanup is used
 
 [formatting.anthropic]
 model = "claude-haiku-4-5-20251001"

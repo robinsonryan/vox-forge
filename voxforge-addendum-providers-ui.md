@@ -396,7 +396,7 @@ language = "en"
 provider = "anthropic"
 
 # Formatting timeout in ms. On timeout, use local fallback.
-timeout_ms = 3000
+timeout_ms = 8000
 
 # Formatting mode: auto, standard, code, email, chat, raw
 default_mode = "auto"
@@ -633,7 +633,7 @@ Layout:
    - Default mode: dropdown — Auto / Standard / Code / Email / Chat / Raw
    - Auto-mode rules: expandable list showing current rules
      (read-only in v1 — edit via config file. Editable in future version.)
-   - Timeout: slider 1000ms to 10000ms, default 3000ms
+   - Timeout: slider 1000ms to 10000ms, default 8000ms
    - Fallback note: "If the API is unreachable, VoxForge falls back to basic
      local cleanup (filler word removal, capitalization). No AI formatting."
 
