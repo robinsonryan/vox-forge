@@ -52,6 +52,13 @@ const GUESS_PERCENT: usize = 75;
 static INLINE_COMMAND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\w/])/([A-Za-z0-9_-]+)").expect("valid regex"));
 
+/// A `/name` anywhere, also joined to the word before it: "src/config".
+static SLASH_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/([A-Za-z0-9_-]+)").expect("valid regex"));
+
+/// Words next to a "slash name" that make it part of a spoken path.
+const PATH_WORDS: [&str; 2] = ["dot", "tilde"];
+
 /// A transcript split into its slash command and the rest.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Spoken {
@@ -180,11 +187,100 @@ fn name_words<'a>(text: &'a str, words: &[Range<usize>]) -> Vec<&'a str> {
         .collect()
 }
 
+/// The exact command name after `words[0]`, a "slash" that does not start the
+/// dictation, and the number of words it takes.
+///
+/// The name ends with its sentence, and a comma right after "slash" also
+/// separates the two. A comma inside a name is only a pause: "slash wait, what".
+fn inline_match(
+    text: &str,
+    words: &[Range<usize>],
+    known: &[KnownCommand],
+) -> Option<(SpokenCommand, usize)> {
+    if normalise(&text[words.first()?.clone()]) != "slash" {
+        return None;
+    }
+    let reach = words
+        .windows(2)
+        .take(MAX_NAME_WORDS)
+        .enumerate()
+        .take_while(|(i, pair)| {
+            let gap = gap(text, &pair[0], &pair[1]);
+            !ends_sentence(gap) && (*i > 0 || !gap.contains(','))
+        })
+        .count();
+    exact_match(&name_words(text, &words[1..=reach]), known)
+}
+
+/// The spaces and punctuation between two words that follow each other.
+fn gap<'a>(text: &'a str, before: &Range<usize>, after: &Range<usize>) -> &'a str {
+    let is_word = char::is_alphanumeric;
+    let start = text[..before.end].trim_end_matches(|c| !is_word(c)).len();
+    let end = text[after.start..]
+        .find(is_word)
+        .map_or(text.len(), |i| after.start + i);
+    &text[start..end]
+}
+
+fn ends_sentence(gap: &str) -> bool {
+    gap.contains(['.', '?', '!', '\n', '\r'])
+}
+
+/// For each word, whether it is the "slash" of a command name that is part of
+/// a spoken path, such as "src slash config slash app dot rs".
+///
+/// That is a "slash name" next to one of the [`PATH_WORDS`], or in a row of
+/// them with a "slash" that is no command. The whole row is then a path; a row
+/// of commands and pastes alone is not.
+fn path_parts(text: &str, words: &[Range<usize>], known: &[KnownCommand]) -> Vec<bool> {
+    let heard: Vec<String> = words.iter().map(|w| normalise(&text[w.clone()])).collect();
+    // Whether the words before and at `i` are said without a pause.
+    let is_joined = |i: usize| {
+        i > 0
+            && i < words.len()
+            && !ends_sentence(gap(text, &words[i - 1], &words[i]))
+            && !gap(text, &words[i - 1], &words[i]).contains(',')
+    };
+    let is_path_word = |i: usize| PATH_WORDS.contains(&heard[i].as_str());
+
+    let mut is_part = vec![false; words.len()];
+    let mut i = 0;
+    while i < words.len() {
+        if heard[i] != "slash" {
+            i += 1;
+            continue;
+        }
+        let mut is_path = is_joined(i) && is_path_word(i - 1);
+        let mut names = Vec::new();
+        loop {
+            if let Some((_, used)) = inline_match(text, &words[i..], known) {
+                names.push(i);
+                i += used + 1;
+            } else {
+                // One word can be a folder: "slash app slash config". More
+                // words, or none, do not join this "slash" to the next.
+                let has_folder = is_joined(i + 1) && heard[i + 1] != "slash";
+                is_path |= has_folder || !names.is_empty();
+                i += 1 + usize::from(has_folder);
+            }
+            if !is_joined(i) || heard[i] != "slash" {
+                break;
+            }
+        }
+        is_path |= is_joined(i) && is_path_word(i);
+        for name in names {
+            is_part[name] = is_path;
+        }
+    }
+    is_part
+}
+
 /// Replace each "slash" and exact command name with `/name`, keeping the
 /// punctuation around it. Only the end of a sentence between a command and a
-/// command or paste right after it is dropped.
+/// command or paste right after it is dropped. A spoken path stays as heard.
 fn mark_commands(text: &str, known: &[KnownCommand]) -> String {
     let words = word_ranges(text);
+    let is_path_part = path_parts(text, &words, known);
     let mut result = String::with_capacity(text.len());
     let mut copied = 0;
     let mut after_command = false;
@@ -192,9 +288,7 @@ fn mark_commands(text: &str, known: &[KnownCommand]) -> String {
     while i < words.len() {
         let word = &text[words[i].clone()];
         let is_paste = word.contains(PASTE_MARKER);
-        let found = (normalise(word) == "slash")
-            .then(|| exact_match(&name_words(text, &words[i + 1..]), known))
-            .flatten();
+        let found = inline_match(text, &words[i..], known).filter(|_| !is_path_part[i]);
         if !is_paste && found.is_none() {
             i += 1;
             continue;
@@ -230,15 +324,21 @@ fn mark_commands(text: &str, known: &[KnownCommand]) -> String {
 }
 
 /// Replace each "slash paste" with the marker, keeping the punctuation around it.
+///
+/// Unless "slash" starts the dictation, "paste" must be in the same sentence. A
+/// comma between them is only a pause.
 fn mark_pastes(transcript: &str) -> String {
     let words = word_ranges(transcript);
     let mut result = String::with_capacity(transcript.len());
     let mut copied = 0;
-    for pair in words.windows(2) {
+    for (i, pair) in words.windows(2).enumerate() {
         let (slash, paste) = (&transcript[pair[0].clone()], &transcript[pair[1].clone()]);
         let heard = normalise(slash);
         let is_slash = heard == "slash" || (words.len() == 2 && heard == MISHEARD_SLASH);
         if !is_slash || normalise(paste) != "paste" {
+            continue;
+        }
+        if i > 0 && ends_sentence(gap(transcript, &pair[0], &pair[1])) {
             continue;
         }
         let lead = slash.len()
@@ -390,14 +490,27 @@ pub fn inline_commands(text: &str) -> Vec<&str> {
 
 /// Whether a cleaned-up text still has every clipboard spot and inline command
 /// of the transcript, each the same number of times.
+///
+/// A command may be joined to the word before it ("src/config"). A spoken path
+/// can become a `/name` as well, so "slash name" counts too, but a command may
+/// not turn back into spoken words.
 pub fn keeps_spoken_parts(transcript: &str, cleaned: &str) -> bool {
     let markers = |text: &str| text.matches(PASTE_MARKER).count();
-    let (before, after) = (inline_commands(transcript), inline_commands(cleaned));
-    let count = |names: &[&str], name| names.iter().filter(|n| **n == name).count();
+    let written = |text: &str, name: &str| {
+        SLASH_NAME
+            .captures_iter(text)
+            .filter(|found| found.get(1).is_some_and(|n| n.as_str() == name))
+            .count()
+    };
+    let spoken = |text: &str, name: &str| {
+        let heard = format!("slash{}", normalise(name));
+        normalise(text).matches(&heard).count()
+    };
     markers(transcript) == markers(cleaned)
-        && before
-            .iter()
-            .all(|name| count(&before, *name) == count(&after, *name))
+        && inline_commands(transcript).into_iter().all(|name| {
+            let (before, after) = (spoken(transcript, name), spoken(cleaned, name));
+            after <= before && written(transcript, name) + before == written(cleaned, name) + after
+        })
 }
 
 /// Split text at its markers into what to type and where to paste.
@@ -575,6 +688,124 @@ mod tests {
             "Then slash zebra.",
         ] {
             assert_eq!(heard(transcript), Spoken::ordinary(transcript.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_command_name_in_a_spoken_path_stays_as_heard() {
+        for transcript in [
+            "open src slash config slash app dot rs",
+            "look at dot claude slash agents slash reviewer dot md",
+            "open src slash config dot rs",
+            "run dot slash init now",
+            "look in tilde slash config",
+            // Every part of a path stays, also known names in a row.
+            "open src slash config slash agents slash app dot rs",
+            "open lib slash app slash config slash agents",
+            "list src slash config slash",
+        ] {
+            assert_eq!(heard(transcript), Spoken::ordinary(transcript.to_string()));
+        }
+        for (transcript, expected) in [
+            ("import slash export", "import /export"),
+            // Several commands in a row are not a path.
+            (
+                "Run slash talk slash details slash paste",
+                "Run /talk /details [[PASTE]]",
+            ),
+            // The end of a sentence or a comma ends a path.
+            (
+                "Open src slash app. Slash talk. Dot the i.",
+                "Open src slash app. /talk. Dot the i.",
+            ),
+            ("Try slash talk, slash zebra", "Try /talk, slash zebra"),
+            (
+                "slash the price and slash talk",
+                "slash the price and /talk",
+            ),
+        ] {
+            let spoken = parse(&format!("Then {transcript}"), &all_known());
+            assert_eq!(spoken, Spoken::ordinary(format!("Then {expected}")));
+        }
+
+        // The command that starts the dictation keeps its own rule.
+        assert_eq!(
+            heard("Slash review src slash config slash app dot rs"),
+            command("review", true, "src slash config slash app dot rs")
+        );
+        assert_eq!(
+            heard("Slash config dot rs"),
+            command("config", true, "dot rs")
+        );
+        assert_eq!(
+            heard("slash code review high and slash simplify"),
+            command("code-review", true, "high and /simplify")
+        );
+    }
+
+    #[test]
+    fn an_inline_command_does_not_reach_into_the_next_sentence() {
+        for transcript in [
+            "Use a forward slash. Run it again.",
+            "It ends with a slash. Help me fix that.",
+            "Is it a slash? Status is green.",
+            "Not a slash! Status is green.",
+            "Type a slash, review the diff, and commit.",
+            "Put it after the slash.\nStatus is green.",
+            "Put it after the slash\nstatus is green",
+            "Type a slash . Run it again",
+            "Use a forward slash. Paste it here.",
+            "Use a forward slash\npaste it here",
+        ] {
+            assert_eq!(heard(transcript), Spoken::ordinary(transcript.to_string()));
+        }
+        // The name itself ends with its sentence too.
+        assert_eq!(
+            heard("Try slash status. Harness the power."),
+            Spoken::ordinary("Try /status. Harness the power.".to_string())
+        );
+        // At the start of a dictation the engine's punctuation still means nothing.
+        assert_eq!(heard("Slash. Talk."), command("talk", true, ""));
+        assert_eq!(
+            heard("Um, slash. Paste."),
+            Spoken::ordinary("[[PASTE]].".to_string())
+        );
+    }
+
+    #[test]
+    fn a_reply_keeps_its_commands_also_when_joined_to_a_word() {
+        for (transcript, reply, keeps) in [
+            ("open src /config", "Open src/config", true),
+            ("open src /config now", "Open src/config.rs now", true),
+            ("try a /talk.", "Try a /talk.", true),
+            ("try a /talk.", "Try a talk.", false),
+            ("try a /talk.", "Try a slash talk.", false),
+            ("try a /talk.", "Try a /talks.", false),
+            ("try a /talk.", "Try /talk /talk.", false),
+            // The same name in a path does not stand in for a lost command.
+            (
+                "run /config on src slash config dot rs",
+                "Run /config on src/config.rs",
+                true,
+            ),
+            (
+                "run /config on src slash config dot rs",
+                "Run it on src/config.rs",
+                false,
+            ),
+            (
+                "try /talk on http://x/talk",
+                "Try /talk on http://x/talk",
+                true,
+            ),
+            (
+                "try /talk on http://x/talk",
+                "Try it on http://x/talk",
+                false,
+            ),
+            ("a [[PASTE]] /talk", "A /talk", false),
+        ] {
+            assert_eq!(keeps_spoken_parts(transcript, reply), keeps, "{reply}");
         }
     }
 
