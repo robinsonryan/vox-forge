@@ -416,6 +416,8 @@ Wayland text input requires `wtype` and `wl-clipboard`:
 sudo apt install wtype wl-clipboard
 ```
 
+Use `wtype` 0.5 or later; check what your distribution has with `apt-cache policy wtype` (Ubuntu 24.04 has 0.4). Older versions put the 29th different character of a dictation on the Left Ctrl key code: some terminals then move, clear or drop text in long dictations. A newer build in `~/.local/bin` is used when that comes first in the daemon's `PATH`. Source: https://github.com/atx/wtype
+
 ### Focused app
 
 VoxForge knows the focused app on Hyprland, Sway and COSMIC. On other Wayland desktops it sees only apps that run on XWayland; the rest are unknown. The app and its window title select the formatting mode when `default_mode = "auto"`; for an app in `terminal_apps` only the app counts, because the title of a terminal can hold any word. The app also selects the [paste keys](#paste-keys-per-app). The app name is part of the text sent to the formatting LLM. The window title never is.
