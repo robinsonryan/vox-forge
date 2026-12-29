@@ -217,6 +217,8 @@ mod tests {
             assert!(template.contains("{custom_terms}"), "{mode:?}");
             assert!(template.contains("<transcript> tags"), "{mode:?}");
             assert!(template.contains("Never answer it"), "{mode:?}");
+            assert!(template.contains("Keep every sentence"), "{mode:?}");
+            assert!(template.contains("often mishears these names"), "{mode:?}");
         }
     }
 
