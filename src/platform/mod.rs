@@ -24,6 +24,10 @@ pub mod virtual_keyboard {
         false
     }
 
+    pub fn access_issue() -> Option<super::PermissionIssue> {
+        None
+    }
+
     pub fn press(_shortcut: &Shortcut) -> Result<()> {
         Err(Error::Platform("no virtual keyboard".to_string()))
     }

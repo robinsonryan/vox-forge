@@ -144,16 +144,16 @@ async fn run_daemon(config: config::Config, platform: Box<dyn platform::Platform
     let _lock = platform.daemon_lock()?;
 
     // Report permission issues
-    for issue in &platform.check_permissions() {
+    let mut issues = platform.check_permissions();
+    if platform.is_wayland() {
+        // Creates the keyboard early, so the compositor knows it before the first paste
+        issues.extend(platform::virtual_keyboard::access_issue());
+    }
+    for issue in &issues {
         tracing::warn!("{}: {}", issue.component, issue.message);
         if let Some(ref cmd) = issue.fix_command {
             tracing::warn!("  Fix: {cmd}");
         }
-    }
-
-    // Created early, so the compositor knows it before the first paste
-    if platform.is_wayland() && platform::virtual_keyboard::is_ready() {
-        info!("Virtual keyboard for paste shortcuts ready");
     }
 
     // Start vLLM sidecar if needed for the selected STT provider

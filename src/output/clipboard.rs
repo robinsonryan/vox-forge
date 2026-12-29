@@ -121,7 +121,8 @@ fn paste_x11(text: &str) -> Result<()> {
 }
 
 /// What to tell the user when [`can_press`] is false.
-pub const NO_KEYBOARD: &str = "Pasting needs access to /dev/uinput. See the README.";
+pub const NO_KEYBOARD: &str =
+    "Pasting needs access to /dev/uinput. See \"Pasting on Wayland\" in the README.";
 
 /// Whether a paste shortcut can be pressed: always on X11, and on Wayland only
 /// with a virtual keyboard.

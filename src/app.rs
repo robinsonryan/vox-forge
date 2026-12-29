@@ -132,6 +132,14 @@ fn undelivered_message(error: &Error, is_logged: bool) -> String {
     format!("The dictation was not fully typed. {place} ({error})")
 }
 
+/// The text of an error without its "Output error:" label.
+fn reason(error: Error) -> String {
+    match error {
+        Error::Output(message) | Error::Platform(message) => message,
+        other => other.to_string(),
+    }
+}
+
 /// Core application that runs the dictation pipeline.
 pub struct App {
     config: Config,
@@ -147,6 +155,8 @@ pub struct App {
     tray: Option<TrayHandle>,
     /// Set by the toggle press that started the current dictation.
     skip_enter: bool,
+    /// Whether the user knows that text is typed where it should be pasted.
+    told_typed_instead: bool,
 }
 
 /// How a dictation with a slash command or a clipboard spot is delivered.
@@ -182,6 +192,7 @@ impl App {
             state_machine: DictationStateMachine::new(),
             tray,
             skip_enter: false,
+            told_typed_instead: false,
         }
     }
 
@@ -765,22 +776,72 @@ impl App {
 
     async fn output_text(&mut self, formatted: &str, executable: &str, allow_enter: bool) {
         tracing::info!("[typing] Outputting text...");
-        match self.output.output_text(formatted, executable, allow_enter) {
-            Ok(()) => {
-                tracing::info!("[done] Output complete");
-            }
-            Err(e) => {
-                tracing::warn!("[warning] Typing failed ({e}), trying clipboard...");
-                if let Err(e2) = crate::output::clipboard::paste_text(formatted) {
-                    tracing::error!("[error] Clipboard also failed: {e2}");
-                    crate::notify::notify_error(&format!("Output failed: {e2}"));
-                } else {
-                    tracing::info!("[done] Pasted via clipboard");
-                }
+        let result = if self.output.prefers_paste(executable) {
+            self.paste_or_type(formatted, executable, allow_enter)
+        } else {
+            self.type_or_paste(formatted, executable, allow_enter)
+        };
+        match result {
+            Ok(()) => tracing::info!("[done] Output complete"),
+            Err(message) => {
+                tracing::error!("[error] {message}");
+                crate::notify::notify_error(&message);
             }
         }
 
         self.finish_output().await;
+    }
+
+    /// Paste, or type when that fails. The error is what to tell the user.
+    fn paste_or_type(
+        &mut self,
+        text: &str,
+        executable: &str,
+        allow_enter: bool,
+    ) -> std::result::Result<(), String> {
+        let problem = if self.output.can_paste() {
+            match self.output.output_text(text, executable, allow_enter) {
+                Ok(()) => return Ok(()),
+                Err(e) => format!("Pasting failed: {}.", reason(e)),
+            }
+        } else {
+            NO_KEYBOARD.to_string()
+        };
+        tracing::warn!("[warning] {problem} Typing instead.");
+
+        // Pasted text runs nothing in a terminal, but a typed line break or
+        // Enter does.
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.output
+            .output_segments(&[Segment::Text(line)], &self.paste_shortcut, false)
+            .map_err(|e| format!("The text could not be typed: {}. {problem}", reason(e)))?;
+        if !self.told_typed_instead {
+            self.told_typed_instead = true;
+            crate::notify::notify(
+                "VoxForge",
+                &format!("The text was typed instead of pasted. {problem}"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Type, or paste when that fails. The error is what to tell the user.
+    fn type_or_paste(
+        &self,
+        text: &str,
+        executable: &str,
+        allow_enter: bool,
+    ) -> std::result::Result<(), String> {
+        let Err(e) = self.output.output_text(text, executable, allow_enter) else {
+            return Ok(());
+        };
+        tracing::warn!("[warning] Typing failed ({e}), trying clipboard...");
+        let problem = format!("The text could not be typed: {}.", reason(e));
+        if !self.output.can_paste() {
+            return Err(format!("{problem} {NO_KEYBOARD}"));
+        }
+        crate::output::clipboard::paste_text(text)
+            .map_err(|e| format!("{problem} Pasting failed too: {}.", reason(e)))
     }
 
     async fn finish_output(&mut self) {
@@ -941,6 +1002,7 @@ mod tests {
         delivered: Arc<Mutex<Vec<Delivered>>>,
         has_text: bool,
         cannot_paste: bool,
+        prefers_paste: bool,
         fails: bool,
     }
 
@@ -967,6 +1029,9 @@ mod tests {
                 return Err(Error::Output("stub failure".to_string()));
             }
             Ok(())
+        }
+        fn prefers_paste(&self, _app: &str) -> bool {
+            self.prefers_paste
         }
         fn can_paste(&self) -> bool {
             !self.cannot_paste
@@ -1152,6 +1217,75 @@ mod tests {
         }
     }
 
+    /// LLM that always answers `0`.
+    struct FixedReply(&'static str);
+
+    #[async_trait::async_trait]
+    impl LlmProvider for FixedReply {
+        async fn format(&self, _prompt: &str, _transcript: &str) -> Result<FormattingResult> {
+            Ok(FormattingResult {
+                text: self.0.to_string(),
+                duration_ms: 0,
+                tokens_used: None,
+                cost_estimate: None,
+            })
+        }
+        fn display_name(&self) -> &'static str {
+            "stub"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn requires_api_key(&self) -> bool {
+            false
+        }
+        async fn health_check(&self) -> Result<ProviderHealth> {
+            Ok(ProviderHealth {
+                ready: true,
+                message: String::new(),
+            })
+        }
+        fn available_models(&self) -> Vec<ModelInfo> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spoken_path_keeps_its_cleanup() {
+        let commands = ["config", "agents"].map(|name| KnownCommand {
+            name: name.to_string(),
+            source: Source::BuiltIn,
+        });
+        for (heard, reply) in [
+            (
+                "open src slash config slash app dot rs",
+                "Open src/config/app.rs",
+            ),
+            (
+                "look at dot claude slash agents slash reviewer dot md",
+                "Look at .claude/agents/reviewer.md",
+            ),
+            // Marked as a command, and joined by the LLM.
+            (
+                "open the src slash config folder",
+                "Open the src/config folder",
+            ),
+        ] {
+            let (mut app, sent) = stub_app("", false);
+            app.commands = CommandList::fixed(commands.to_vec());
+            if heard.contains(" dot ") {
+                delivery_of(&app, heard).await;
+                assert_eq!(
+                    *sent.lock().expect("not poisoned"),
+                    [format!("<transcript>\n{heard}\n</transcript>")]
+                );
+            }
+            app.llm = Box::new(FixedReply(reply));
+            let (line, _) = delivery_of(&app, heard).await;
+            assert_eq!(line, reply);
+        }
+    }
+
     #[tokio::test]
     async fn a_paste_without_a_keyboard_is_left_out_without_enter() {
         let (mut app, _) = stub_app("", false);
@@ -1169,6 +1303,71 @@ mod tests {
         let (_, delivery) = delivery_of(&app, "slash details").await;
         assert!(delivery.allow_enter);
         assert_eq!(delivery.notices, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn text_that_cannot_be_pasted_is_typed_and_reported_once() {
+        let (mut app, _) = stub_app("First line.\nSecond line.", false);
+        let output = StubOutput {
+            cannot_paste: true,
+            prefers_paste: true,
+            ..StubOutput::default()
+        };
+        app.output = Box::new(output.clone());
+        crate::notify::tests::take_sent();
+        app.process_audio(NO_AUDIO).await;
+        app.process_audio(NO_AUDIO).await;
+
+        // No line break and no Enter: either would run the text in a terminal.
+        let typed = (vec![text("First line. Second line.")], false);
+        assert_eq!(
+            *output.delivered.lock().expect("not poisoned"),
+            [typed.clone(), typed]
+        );
+        let sent = crate::notify::tests::take_sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains("typed instead of pasted"), "{sent:?}");
+        assert!(sent[0].contains("/dev/uinput"), "{sent:?}");
+        assert!(!sent[0].contains("rror"), "{sent:?}");
+        assert_eq!(*app.state_machine.state(), DictationState::Idle);
+    }
+
+    #[tokio::test]
+    async fn an_app_that_prefers_paste_gets_a_paste_when_it_works() {
+        let (mut app, _) = stub_app("One.\nTwo.", false);
+        let output = StubOutput {
+            prefers_paste: true,
+            ..StubOutput::default()
+        };
+        app.output = Box::new(output.clone());
+        crate::notify::tests::take_sent();
+        app.process_audio(NO_AUDIO).await;
+        assert_eq!(
+            *output.delivered.lock().expect("not poisoned"),
+            [(vec![text("ordinary: One.\nTwo.")], true)]
+        );
+        assert_eq!(crate::notify::tests::take_sent(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn text_that_cannot_be_delivered_is_reported_once_with_the_first_reason() {
+        for prefers_paste in [false, true] {
+            let (mut app, _) = stub_app("Hello.", false);
+            app.output = Box::new(StubOutput {
+                cannot_paste: true,
+                prefers_paste,
+                fails: true,
+                ..StubOutput::default()
+            });
+            crate::notify::tests::take_sent();
+            app.process_audio(NO_AUDIO).await;
+            let sent = crate::notify::tests::take_sent();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains("stub failure"), "{sent:?}");
+            assert!(sent[0].contains("/dev/uinput"), "{sent:?}");
+            assert_eq!(sent[0].matches("rror").count(), 1, "{sent:?}");
+            assert!(sent[0].contains("could not be typed"), "{sent:?}");
+        }
     }
 
     #[tokio::test]

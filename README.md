@@ -355,9 +355,11 @@ Start a dictation with "slash" to run a Claude Code command:
 - Close spellings match too, but `clear`, `exit`, `quit` and `logout` must be heard exactly, and never after "splash".
 - If no command clearly matches, a very similar name or the word that was heard is typed after the `/`, Enter is not pressed, and a notification says so.
 
-A command later in a dictation is written out too: "try a slash talk" becomes "try a /talk", and "slash wait what, slash talk" becomes `/wait-what /talk`. Here the name must be heard exactly, and it does not change whether Enter is pressed. An ordinary sentence with a command name right after "slash" changes as well: "slash cost by half" becomes "/cost by half".
+A command later in a dictation is written out too: "try a slash talk" becomes "try a /talk", and "slash wait what, slash talk" becomes `/wait-what /talk`. Here the name must be heard exactly, right after "slash" and in the same sentence, and it does not change whether Enter is pressed. An ordinary sentence with a command name right after "slash" changes as well: "slash cost by half" becomes "/cost by half".
 
-Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. The same happens on Wayland without [access to `/dev/uinput`](#pasting-on-wayland). Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead.
+A command name in a spoken path stays as you said it, so the cleanup can write the path: "src slash config slash app dot rs" is not a command. VoxForge takes it as a path when "dot" or "tilde" is next to the name, or when another "slash" that is no command follows or comes before it.
+
+Say "slash paste" anywhere to paste the clipboard at that spot: "Here's the error, slash paste, what does it mean?" VoxForge presses `paste_shortcut` in the focused app; it does not send the clipboard to the LLM or write it to a log. If the clipboard has no text, the spot is left out and Enter is not pressed. The same happens on Wayland without [access to `/dev/uinput`](#pasting-on-wayland). Use modifiers (`ctrl`, `shift`, `alt`, `super`) and a letter, a digit or `insert`, for example `shift+insert`. If the setting cannot be used, a notification says so at start and `ctrl+shift+v` is pressed instead. "Paste" must be in the same sentence as "slash", unless the dictation starts with it.
 
 These dictations are always typed, also in `clipboard_apps`, and auto-enter applies there too. A typed line break would press Enter, so line breaks become spaces. If typing fails part-way, a notification says so; `voxforge corrections list` shows the full text.
 
@@ -408,14 +410,21 @@ sudo apt install wtype wl-clipboard
 
 ### Pasting on Wayland
 
-VoxForge presses paste shortcuts, for "slash paste" and for `clipboard_apps`, on a virtual keyboard that it creates through `/dev/uinput`. To give your user access:
+VoxForge presses paste shortcuts, for "slash paste" and for `clipboard_apps`, on a virtual keyboard that it creates through `/dev/uinput`. To give the user who is logged in at the computer access to that device and nothing else:
 
 ```bash
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-uinput.rules
-sudo usermod -aG input $USER
+echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-voxforge-uinput.rules
 ```
 
-Then restart the computer. Members of the `input` group can also read all keyboards. The virtual keyboard uses US key positions, so on another layout choose a `paste_shortcut` whose key is in the same place, or `shift+insert`.
+Then restart the computer. Keep the number in the file name below 73: systemd's `73-seat-late.rules` is what grants the access, and rules run in the order of their names.
+
+Without this access, text for `clipboard_apps` is typed instead, on one line and without Enter. A notification says so the first time.
+
+The virtual keyboard uses US key positions, so on another layout choose a `paste_shortcut` whose key is in the same place, or `shift+insert`.
+
+### Cancelling auto-enter with Escape
+
+On Linux, Escape during `auto_enter_delay_ms` stops the Enter. This needs a separate permission, because VoxForge reads the keyboards in `/dev/input` for it: `sudo usermod -aG input $USER`, then log out and in. Every program you run can then read all keys you press. Without it everything else works, but Escape does not stop the Enter.
 
 ## Architecture
 

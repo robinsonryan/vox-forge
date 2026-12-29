@@ -87,6 +87,10 @@ impl super::TextOutput for TypingOutput {
         })
     }
 
+    fn prefers_paste(&self, app_executable: &str) -> bool {
+        self.should_use_clipboard(app_executable)
+    }
+
     fn can_paste(&self) -> bool {
         super::clipboard::can_press()
     }

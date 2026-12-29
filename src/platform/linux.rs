@@ -131,29 +131,6 @@ impl Platform for LinuxPlatform {
     fn check_permissions(&self) -> Vec<PermissionIssue> {
         let mut issues = Vec::new();
 
-        // Check /dev/uinput access (needed for synthetic keyboard input).
-        let uinput = PathBuf::from("/dev/uinput");
-        if uinput.exists() {
-            let writable = fs::metadata(&uinput).is_ok_and(|m| {
-                use std::os::unix::fs::MetadataExt;
-                // Writable by owner or group -- a rough heuristic.
-                // Actual permission depends on udev rules.
-                m.mode() & 0o222 != 0
-            });
-
-            if !writable {
-                issues.push(PermissionIssue {
-                    component: "uinput".into(),
-                    message: "/dev/uinput is not writable -- synthetic keyboard input will fail"
-                        .into(),
-                    fix_command: Some(
-                        "sudo usermod -aG input $USER && sudo udevadm control --reload-rules"
-                            .into(),
-                    ),
-                });
-            }
-        }
-
         // Check audio device access.
         let audio_paths = ["/dev/snd", "/proc/asound"];
         let audio_accessible = audio_paths.iter().any(|p| PathBuf::from(p).exists());

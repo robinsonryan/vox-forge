@@ -41,7 +41,10 @@ pub trait TextOutput: Send + Sync {
         allow_enter: bool,
     ) -> Result<()>;
 
-    /// Whether the paste shortcut of a [`Segment::Paste`] can be pressed.
+    /// Whether [`TextOutput::output_text`] pastes into this app instead of typing.
+    fn prefers_paste(&self, app_executable: &str) -> bool;
+
+    /// Whether a paste shortcut can be pressed.
     fn can_paste(&self) -> bool;
 
     /// Whether the clipboard holds text that can be pasted.

@@ -11,56 +11,16 @@ use std::time::{Duration, Instant};
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
 use evdev::{AttributeSet, EventType, InputEvent, Key};
 
+use super::PermissionIssue;
 use crate::error::{Error, Result};
 use crate::hotkey::Modifier;
-use crate::output::clipboard::{Shortcut, ShortcutKey};
+use crate::output::clipboard::{NO_KEYBOARD, Shortcut, ShortcutKey};
 
 /// Time the compositor gets to notice a new device before its first key.
 const SETTLE_TIME: Duration = Duration::from_millis(300);
 
 /// Pause after each key event.
 const EVENT_GAP: Duration = Duration::from_millis(5);
-
-/// Key codes are positions on the keyboard, not characters. These are the
-/// positions on a US layout; on another layout a letter may differ.
-const CHARACTERS: [(char, Key); 36] = [
-    ('a', Key::KEY_A),
-    ('b', Key::KEY_B),
-    ('c', Key::KEY_C),
-    ('d', Key::KEY_D),
-    ('e', Key::KEY_E),
-    ('f', Key::KEY_F),
-    ('g', Key::KEY_G),
-    ('h', Key::KEY_H),
-    ('i', Key::KEY_I),
-    ('j', Key::KEY_J),
-    ('k', Key::KEY_K),
-    ('l', Key::KEY_L),
-    ('m', Key::KEY_M),
-    ('n', Key::KEY_N),
-    ('o', Key::KEY_O),
-    ('p', Key::KEY_P),
-    ('q', Key::KEY_Q),
-    ('r', Key::KEY_R),
-    ('s', Key::KEY_S),
-    ('t', Key::KEY_T),
-    ('u', Key::KEY_U),
-    ('v', Key::KEY_V),
-    ('w', Key::KEY_W),
-    ('x', Key::KEY_X),
-    ('y', Key::KEY_Y),
-    ('z', Key::KEY_Z),
-    ('0', Key::KEY_0),
-    ('1', Key::KEY_1),
-    ('2', Key::KEY_2),
-    ('3', Key::KEY_3),
-    ('4', Key::KEY_4),
-    ('5', Key::KEY_5),
-    ('6', Key::KEY_6),
-    ('7', Key::KEY_7),
-    ('8', Key::KEY_8),
-    ('9', Key::KEY_9),
-];
 
 struct VirtualKeyboard {
     device: VirtualDevice,
@@ -72,20 +32,29 @@ static KEYBOARD: Mutex<Option<VirtualKeyboard>> = Mutex::new(None);
 
 /// Whether shortcuts can be pressed. Creates the keyboard if there is none yet.
 pub fn is_ready() -> bool {
-    match keyboard() {
-        Ok(_) => true,
-        Err(e) => {
-            tracing::warn!("No virtual keyboard: {e}");
-            false
-        }
-    }
+    keyboard().is_ok()
+}
+
+/// Create the keyboard and report why that failed, if it did.
+pub fn access_issue() -> Option<PermissionIssue> {
+    access_issue_from(keyboard().map(drop))
+}
+
+fn access_issue_from(created: io::Result<()>) -> Option<PermissionIssue> {
+    let error = created.err()?;
+    Some(PermissionIssue {
+        component: "uinput".to_string(),
+        message: format!("{error}. {NO_KEYBOARD}"),
+        fix_command: None,
+    })
 }
 
 /// Press and release `shortcut`.
 pub fn press(shortcut: &Shortcut) -> Result<()> {
     let events = key_events(shortcut)
         .ok_or_else(|| Error::Platform("the shortcut has no key code".to_string()))?;
-    let mut keyboard = keyboard()?;
+    let mut keyboard =
+        keyboard().map_err(|e| Error::Platform(format!("cannot use /dev/uinput: {e}")))?;
     let Some(keyboard) = keyboard.as_mut() else {
         return Err(Error::Platform("no virtual keyboard".to_string()));
     };
@@ -100,15 +69,14 @@ pub fn press(shortcut: &Shortcut) -> Result<()> {
 }
 
 /// The keyboard, created if there is none yet.
-fn keyboard() -> Result<MutexGuard<'static, Option<VirtualKeyboard>>> {
+fn keyboard() -> io::Result<MutexGuard<'static, Option<VirtualKeyboard>>> {
     let mut keyboard = KEYBOARD.lock().unwrap_or_else(PoisonError::into_inner);
     if keyboard.is_none() {
-        let device =
-            create().map_err(|e| Error::Platform(format!("cannot use /dev/uinput: {e}")))?;
         *keyboard = Some(VirtualKeyboard {
-            device,
+            device: create()?,
             created: Instant::now(),
         });
+        tracing::info!("Virtual keyboard for paste shortcuts created");
     }
     Ok(keyboard)
 }
@@ -131,7 +99,7 @@ fn registered_keys() -> AttributeSet<Key> {
     ]
     .map(modifier_key)
     .into_iter()
-    .chain(CHARACTERS.map(|(_, key)| key))
+    .chain(('a'..='z').chain('0'..='9').filter_map(character_key))
     .chain([Key::KEY_INSERT])
     .collect()
 }
@@ -145,10 +113,17 @@ fn modifier_key(modifier: Modifier) -> Key {
     }
 }
 
+/// The key of a letter or digit. Key codes are positions on the keyboard, not
+/// characters: these are the positions on a US layout, and on another layout a
+/// letter may differ.
+fn character_key(c: char) -> Option<Key> {
+    format!("KEY_{}", c.to_ascii_uppercase()).parse().ok()
+}
+
 /// The keys to press (`true`) and release (`false`), in order.
 fn key_events(shortcut: &Shortcut) -> Option<Vec<(Key, bool)>> {
     let key = match shortcut.key {
-        ShortcutKey::Char(c) => CHARACTERS.iter().find(|(name, _)| *name == c)?.1,
+        ShortcutKey::Char(c) => character_key(c)?,
         ShortcutKey::Insert => Key::KEY_INSERT,
     };
     let keys = shortcut.modifiers.iter().map(|m| modifier_key(*m));
@@ -217,6 +192,19 @@ mod tests {
         }
         assert!(registered.contains(Key::KEY_INSERT));
         assert!(!registered.contains(Key::KEY_ESC));
+    }
+
+    #[test]
+    fn missing_access_is_reported_with_the_real_reason_and_the_readme_section() {
+        let refused = io::Error::from_raw_os_error(13);
+        let issue = access_issue_from(Err(refused)).expect("an issue");
+        assert!(issue.message.contains("Permission denied"), "{issue:?}");
+        assert!(
+            issue.message.contains("\"Pasting on Wayland\""),
+            "{issue:?}"
+        );
+        assert!(include_str!("../../README.md").contains("\n### Pasting on Wayland\n"));
+        assert!(access_issue_from(Ok(())).is_none());
     }
 
     #[test]

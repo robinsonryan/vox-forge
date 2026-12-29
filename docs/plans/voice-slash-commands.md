@@ -82,7 +82,7 @@ Ryan said "slash wait what slash talk slash paste" and got `/wait-what slash tal
 | F2 | On Wayland without uinput access the paste is NOT attempted with `wtype` (it would type a letter): notify what is missing, leave the spot out, no Enter. X11 keeps enigo as its fallback | `output/clipboard.rs` `can_press`, `NO_KEYBOARD`; `app.rs` `delivery` | `a_paste_without_a_keyboard_is_left_out_without_enter` | built; live desktop check open |
 | F3 | "slash" + an exact command name (built-in, local or remote) anywhere becomes `/name` in the text; longest name wins; never a near-miss, never "splash"; it does not change whether Enter is pressed. "slash wait what slash talk slash paste" -> `/wait-what /talk <paste>` | `voice_commands/mod.rs` `mark_commands`, `text_as_heard` | `exact_names_after_slash_become_commands_anywhere`, `commands_and_pastes_mix_in_one_dictation`, `slash_paste_is_never_a_command`, `dictations_are_delivered_and_logged_with_the_marker` | done |
 | F4 | Inline commands survive cleanup: when the text sent to the LLM has one, the measured instruction is added; if one is missing from the reply, use the local cleanup | `format/prompt.rs` `with_command_rule`; `voice_commands/mod.rs` `inline_commands`, `keeps_spoken_parts`; `app.rs` `format_transcript` | `command_rule_is_added_only_for_an_inline_command`, `inline_commands_are_found_in_text`, `a_lost_inline_command_uses_the_local_cleanup` | done |
-| F5 | The older clipboard output (`clipboard_apps`) presses its Ctrl+V the same way on Wayland, since it has the same fault | `output/clipboard.rs` `paste_wayland`; without access it fails before the clipboard is touched, and the "Output failed" notification gives the reason | none: needs a Wayland desktop | built; live desktop check open |
+| F5 | The older clipboard output (`clipboard_apps`) presses its Ctrl+V the same way on Wayland, since it has the same fault | `output/clipboard.rs` `paste_wayland`; without access `app.rs` `paste_or_type` types the text on one line, without Enter, and says so once per daemon run | `text_that_cannot_be_pasted_is_typed_and_reported_once`, `text_that_cannot_be_delivered_is_reported_once_with_the_first_reason`; the key press: none, needs a Wayland desktop | built; live desktop check open |
 
 This replaces S6 for exact names. Measured: `/talk`-style names in the LLM text kept 54 of 60
 without the instruction, 60 of 60 with it. A virtual keyboard on little-lenovo delivered
@@ -108,3 +108,19 @@ Accepted cost: "slash cost by half" mid-sentence becomes "/cost by half".
   leading command keeps today's rule.
 - When the paste shortcut cannot be pressed, text for a `clipboard_apps` app is typed instead.
 
+Choices made while building these rulings:
+
+- A row of "slash name" parts is a path as a whole: in "src slash config slash agents slash app dot
+  rs" neither known name becomes a command. A part before a command counts when it is one word
+  ("slash app slash config"). A comma or the end of a sentence ends the row.
+- The end of a sentence also ends the name: "slash status. Harness the power" is `/status`. A comma
+  inside a name is still a pause ("slash wait, what").
+- "slash paste" follows the same rule for ".", "?", "!" and a line break, not for a comma: the
+  engine writes "Slash, Paste", and an existing test keeps that. At the start of a dictation it
+  keeps the old rule.
+- The reply check counts a name also where it was said as part of a path, so "src/config" does not
+  stand in for a lost `/config`.
+- Typed instead of pasted, the text goes on one line without Enter, because a terminal would run it.
+- Access to `/dev/uinput` comes from `TAG+="uaccess"` in a rules file numbered below 73. Checked in
+  `73-seat-late.rules` (systemd 255), `man udev` and the systemd v255 sources; the rule itself has
+  not been installed anywhere.
