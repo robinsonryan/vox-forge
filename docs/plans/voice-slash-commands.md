@@ -69,3 +69,23 @@ was provided". Cleaning the text on each side separately adds stray full stops.
 
 Installed on little-lenovo 2026-12-29 12:46 MST: 75 names loaded, those of harness-dev over real
 ssh. Open: the paste key press in a real window, real voice, a large paste (fixed 100 ms wait).
+
+## Follow-up: first real use (2026-12-29)
+
+Ryan said "slash wait what slash talk slash paste" and got `/wait-what slash talk v`. He expected
+`/wait-what /talk ` + the clipboard. The engine heard it correctly; `wtype` sent
+`-M ctrl -M shift -k v`, but COSMIC delivered a bare "v": it ignores virtual-keyboard modifiers.
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| F1 | On Linux the paste shortcut is pressed through a kernel virtual keyboard (`/dev/uinput`, evdev crate), created once at daemon start and kept; key events: modifiers down, key down/up, modifiers up | | | open |
+| F2 | On Wayland without uinput access the paste is NOT attempted with `wtype` (it would type a letter): notify what is missing, leave the spot out, no Enter. X11 keeps enigo as its fallback | | | open |
+| F3 | "slash" + an exact command name (built-in, local or remote) anywhere becomes `/name` in the text; longest name wins; never a near-miss, never "splash"; it does not change whether Enter is pressed. "slash wait what slash talk slash paste" -> `/wait-what /talk <paste>` | | | open |
+| F4 | Inline commands survive cleanup: when the text sent to the LLM has one, the measured instruction is added; if one is missing from the reply, use the local cleanup | | | open |
+| F5 | The older clipboard output (`clipboard_apps`) presses its Ctrl+V the same way on Wayland, since it has the same fault | | | open |
+
+This replaces S6 for exact names. Measured: `/talk`-style names in the LLM text kept 54 of 60
+without the instruction, 60 of 60 with it. A virtual keyboard on little-lenovo delivered
+ctrl+shift+v at the kernel level (device ready after 12 ms, read back from the grabbed device).
+Accepted cost: "slash cost by half" mid-sentence becomes "/cost by half".
+
