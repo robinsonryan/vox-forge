@@ -9,8 +9,8 @@
       "line": 101,
       "summary": "A dictation with \"slash paste\" and no command keeps the cleanup's line breaks and is always typed, so each line break is Enter mid-way, also in terminals and with --no-enter",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b38dfaa96fc621aaf2e07d14bd764af9b612f003",
       "reason": null
     },
     {
@@ -20,8 +20,8 @@
       "line": 123,
       "summary": "A sentence starting with \"Flash\" or \"Splash\" plus a command word is entered as that command, including clear, exit, quit and logout",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b38dfaa96fc621aaf2e07d14bd764af9b612f003",
       "reason": null
     },
     {
@@ -31,8 +31,8 @@
       "line": 110,
       "summary": "A filler before \"slash\" (\"Um, slash compact\") turns the command into ordinary text",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b38dfaa96fc621aaf2e07d14bd764af9b612f003",
       "reason": null
     },
     {
@@ -42,8 +42,8 @@
       "line": 219,
       "summary": "A guess from 60% alike replaces a correctly heard name with a look-alike (rename -> resume), and a near-miss of a protected name is typed as another command (logs out -> login out)",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b38dfaa96fc621aaf2e07d14bd764af9b612f003",
       "reason": null
     },
     {
@@ -53,8 +53,8 @@
       "line": 714,
       "summary": "When a delivery step fails or the paste shortcut setting is unusable, the dictation is not delivered and the notification does not say where the words are",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b90e23669f0068f0eb61138ce111cc2c9f76a7be",
       "reason": null
     },
     {
@@ -64,8 +64,8 @@
       "line": 139,
       "summary": "Shortcut::parse is a second parser for modifier+key strings beside parse_hotkey, and the two accept different words (meta vs cmd/logo)",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "b90e23669f0068f0eb61138ce111cc2c9f76a7be",
       "reason": null
     },
     {
@@ -75,8 +75,8 @@
       "line": 297,
       "summary": "The remote list cache is written with std::fs::write on the async runtime, against the project's no-blocking rule",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
+      "outcome": "fixed",
+      "fixed_in": "914af81417e2c45400429caee52589111314ecd0",
       "reason": null
     },
     {
@@ -86,9 +86,9 @@
       "line": 234,
       "summary": "No test runs the ssh call (time limit, size limit, kill) or a delivery step failing part-way, so either guard could go without a test failing",
       "scope": "module",
-      "outcome": "open",
-      "fixed_in": null,
-      "reason": null
+      "outcome": "fixed",
+      "fixed_in": "914af81417e2c45400429caee52589111314ecd0",
+      "reason": "The ssh tests are in this commit; the test for a delivery step that fails is in b90e23669f0068f0eb61138ce111cc2c9f76a7be"
     }
   ]
 }
