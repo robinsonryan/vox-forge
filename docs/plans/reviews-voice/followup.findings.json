@@ -1,20 +1,20 @@
 {"module": "followup", "reviewed_commit": "09f4b6565aac88a43ab070e934b2d17a8a51c5b2", "findings": [
   {"id": 1, "severity": "major", "file": "src/voice_commands/mod.rs", "line": 195,
    "summary": "\"slash\" spoken as a separator before a command name (\"src slash config\", \"import slash export\") becomes \" /name\"; the cleanup's joined form then fails the reply check and the whole dictation is typed with the local cleanup (\"Open src /config slash app dot rs.\")",
-   "scope": "module", "outcome": "open", "fixed_in": null, "reason": null},
+   "scope": "module", "outcome": "fixed", "fixed_in": "44ee31ac33fd6715b6ddf0be2ff6fe8b5da2c1ea", "reason": null},
   {"id": 2, "severity": "major", "file": "src/output/typing.rs", "line": 65,
    "summary": "On Wayland without /dev/uinput access, a dictation into a clipboard_apps app is not delivered at all: the paste is refused twice and the text is never typed; the notice reads \"Error: Output failed: Output error: ...\"; no test covers the refusal",
-   "scope": "module", "outcome": "open", "fixed_in": null, "reason": null},
+   "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null},
   {"id": 3, "severity": "minor", "file": "src/voice_commands/mod.rs", "line": 195,
    "summary": "An inline command is read across a sentence end, comma or line break after \"slash\": \"Use a forward slash. Run it again.\" becomes \"Use a forward /run it again.\"",
-   "scope": "module", "outcome": "open", "fixed_in": null, "reason": null},
+   "scope": "module", "outcome": "fixed", "fixed_in": "44ee31ac33fd6715b6ddf0be2ff6fe8b5da2c1ea", "reason": null},
   {"id": 4, "severity": "minor", "file": "src/platform/linux.rs", "line": 137,
    "summary": "The older uinput permission report at daemon start calls a root-only /dev/uinput writable and offers a fix without the udev rule; the new real check sits beside it and does not feed it",
-   "scope": "cross-module", "outcome": "open", "fixed_in": null, "reason": null},
+   "scope": "cross-module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null},
   {"id": 5, "severity": "minor", "file": "README.md", "line": 414,
    "summary": "The uinput setup adds the user to the input group, which can also read every keyboard, where a rule for uinput alone would do",
-   "scope": "module", "outcome": "open", "fixed_in": null, "reason": null},
+   "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null},
   {"id": 6, "severity": "minor", "file": "src/platform/virtual_keyboard.rs", "line": 26,
    "summary": "The 36-entry character-to-key table repeats what the installed evdev crate does with Key::from_str",
-   "scope": "module", "outcome": "open", "fixed_in": null, "reason": null}
+   "scope": "module", "outcome": "fixed", "fixed_in": "5fca66642028a0476a781c89d0ea2e6ba688721d", "reason": null}
 ]}
