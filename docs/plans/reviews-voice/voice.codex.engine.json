@@ -1,0 +1,9 @@
+{
+  "engine": "codex",
+  "status": "fell_back",
+  "reason": "unavailable",
+  "message": "could not read the plan's usage snapshot: the app server did not answer within 20s",
+  "resets_at": null,
+  "reviewed_commit": "be73411f51d0ca6fffe84663f3c242e60e3c6a7f",
+  "run_at": "2026-12-29T18:43:25Z"
+}

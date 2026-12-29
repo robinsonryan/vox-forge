@@ -53,3 +53,19 @@ was provided". Cleaning the text on each side separately adds stray full stops.
   Ctrl+V and replaces the clipboard that is about to be pasted.
 - Line breaks in the text of a command or around a paste become spaces, because these dictations are
   typed and a typed line break is Enter. Ordinary dictation keeps its line breaks.
+
+## After review and audit (2026-12-29)
+
+- "flash" never counts, and "splash" only as the whole dictation: narrowed after review, because
+  "Flash memory is cheaper" ran `/memory`. Told to Ryan the same day.
+- Command names are limited to ASCII letters, digits, "-" and "_", 64 characters, 500 per source;
+  the remote listing to 256 KB.
+- The `hotkey` setting now also accepts `cmd` and `logo` for Super (shared word table).
+- On X11 the empty-clipboard check fetches the text and drops it; on Wayland it reads types only.
+- "que" also means queue; punctuation standing alone before "slash" is skipped.
+- Tested at the level of the decision, not the wiring: sending the notification for an unknown
+  command or empty clipboard, refresh on config reload, the output of `vox-forge commands`.
+- Second reviewer (Codex) fell back: its usage check did not answer.
+
+Installed on little-lenovo 2026-12-29 12:46 MST: 75 names loaded, those of harness-dev over real
+ssh. Open: the paste key press in a real window, real voice, a large paste (fixed 100 ms wait).
