@@ -13,14 +13,14 @@ use crate::corrections::CorrectionLog;
 use crate::error::{Error, Result};
 use crate::format::prompt::{self, FormattingMode};
 use crate::hotkey::listener::HotkeyEvent;
-use crate::output::clipboard::Shortcut;
+use crate::output::clipboard::{NO_KEYBOARD, Shortcut};
 use crate::output::{Segment, TextOutput};
 use crate::providers::llm::LlmProvider;
 use crate::providers::stt::SttProvider;
 use crate::state::{DictationCommand, DictationEvent, DictationState, DictationStateMachine};
 use crate::ui::tray::{TrayHandle, TrayState};
 use crate::voice_commands::list::CommandList;
-use crate::voice_commands::{self, PASTE_MARKER, Spoken};
+use crate::voice_commands::{self, Spoken};
 
 /// Commands sent to the daemon from IPC or the tray (not hotkey events).
 #[derive(Debug)]
@@ -678,6 +678,7 @@ impl App {
 
         if let Some(prompt_text) = system_prompt {
             let prompt_text = prompt::with_paste_rule(prompt_text, transcript);
+            let prompt_text = prompt::with_command_rule(prompt_text, transcript);
             match tokio::time::timeout(
                 std::time::Duration::from_millis(self.config.formatting.timeout_ms),
                 self.llm
@@ -688,11 +689,10 @@ impl App {
                 Ok(Ok(result)) => {
                     let text = prompt::strip_transcript_tags(&result.text);
                     tracing::info!("[formatted] ({}ms) \"{text}\"", result.duration_ms);
-                    let markers = |text: &str| text.matches(PASTE_MARKER).count();
-                    if markers(text) == markers(transcript) {
+                    if voice_commands::keeps_spoken_parts(transcript, text) {
                         return text.to_string();
                     }
-                    tracing::warn!("[warning] LLM changed the clipboard spots");
+                    tracing::warn!("[warning] LLM changed the clipboard spots or commands");
                 }
                 Ok(Err(e)) => tracing::warn!("[warning] LLM failed: {e}"),
                 Err(_) => tracing::warn!(
@@ -725,13 +725,19 @@ impl App {
                 command.name
             ));
         }
-        if delivery.segments.contains(&Segment::Paste) && !self.output.clipboard_has_text() {
+        if delivery.segments.contains(&Segment::Paste) {
+            let problem = if !self.output.can_paste() {
+                NO_KEYBOARD
+            } else if !self.output.clipboard_has_text() {
+                "Nothing to paste: there is no text on the clipboard."
+            } else {
+                return delivery;
+            };
             delivery.allow_enter = false;
             delivery.segments = voice_commands::without_pastes(&delivery.segments);
-            delivery.notices.push(
-                "Nothing to paste: there is no text on the clipboard. Enter was not pressed."
-                    .to_string(),
-            );
+            delivery
+                .notices
+                .push(format!("{problem} Enter was not pressed."));
         }
         delivery
     }
@@ -767,7 +773,7 @@ impl App {
                 tracing::warn!("[warning] Typing failed ({e}), trying clipboard...");
                 if let Err(e2) = crate::output::clipboard::paste_text(formatted) {
                     tracing::error!("[error] Clipboard also failed: {e2}");
-                    crate::notify::notify_error("Output failed");
+                    crate::notify::notify_error(&format!("Output failed: {e2}"));
                 } else {
                     tracing::info!("[done] Pasted via clipboard");
                 }
@@ -882,15 +888,25 @@ mod tests {
         fails: bool,
     }
 
-    /// LLM that drops every clipboard marker.
+    /// LLM that drops every clipboard marker and inline command.
     struct MarkerEater;
 
     #[async_trait::async_trait]
     impl LlmProvider for MarkerEater {
         async fn format(&self, prompt: &str, transcript: &str) -> Result<FormattingResult> {
-            assert!(prompt.contains("PASTED TEXT: [[PASTE]]"));
+            assert_eq!(
+                prompt.contains("PASTED TEXT: [[PASTE]]"),
+                transcript.contains("[[PASTE]]")
+            );
+            assert_eq!(
+                prompt.contains("SLASH COMMANDS: "),
+                transcript.contains("/details")
+            );
+            let text = transcript
+                .replace("[[PASTE]]", "")
+                .replacen("/details", "", 1);
             Ok(FormattingResult {
-                text: transcript.replace(PASTE_MARKER, "").to_uppercase(),
+                text: format!("LLM {text}"),
                 duration_ms: 0,
                 tokens_used: None,
                 cost_estimate: None,
@@ -924,6 +940,7 @@ mod tests {
     struct StubOutput {
         delivered: Arc<Mutex<Vec<Delivered>>>,
         has_text: bool,
+        cannot_paste: bool,
         fails: bool,
     }
 
@@ -950,6 +967,9 @@ mod tests {
                 return Err(Error::Output("stub failure".to_string()));
             }
             Ok(())
+        }
+        fn can_paste(&self) -> bool {
+            !self.cannot_paste
         }
         fn clipboard_has_text(&self) -> bool {
             self.has_text
@@ -1115,6 +1135,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lost_inline_command_uses_the_local_cleanup() {
+        let (mut app, _) = stub_app("", false);
+        app.llm = Box::new(MarkerEater);
+        for (heard, expected) in [
+            ("um try a slash details.", "Try a /details."),
+            // One of the two is lost.
+            (
+                "try slash details or slash details, okay?",
+                "Try /details or /details, okay?",
+            ),
+        ] {
+            let (line, delivery) = delivery_of(&app, heard).await;
+            assert_eq!(line, expected);
+            assert!(delivery.allow_enter);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paste_without_a_keyboard_is_left_out_without_enter() {
+        let (mut app, _) = stub_app("", false);
+        app.output = Box::new(StubOutput {
+            has_text: true,
+            cannot_paste: true,
+            ..StubOutput::default()
+        });
+        let (_, delivery) = delivery_of(&app, "slash details slash paste").await;
+        assert_eq!(delivery.segments, [text("/details")]);
+        assert!(!delivery.allow_enter);
+        assert_eq!(delivery.notices.len(), 1);
+        assert!(delivery.notices[0].contains("/dev/uinput"));
+
+        let (_, delivery) = delivery_of(&app, "slash details").await;
+        assert!(delivery.allow_enter);
+        assert_eq!(delivery.notices, Vec::<String>::new());
+    }
+
+    #[tokio::test]
     async fn an_empty_clipboard_leaves_the_spot_out_without_enter() {
         let (mut app, _) = stub_app("", false);
         app.output = Box::new(StubOutput::default());
@@ -1140,6 +1197,12 @@ mod tests {
                 true,
                 vec![text("ordinary: We need to slash the price.")],
                 "We need to slash the price.",
+            ),
+            (
+                "Look:\ntry a slash details.",
+                true,
+                vec![text("ordinary: Look:\ntry a /details.")],
+                "Look:\ntry a /details.",
             ),
             (
                 "Slash details slash paste.",

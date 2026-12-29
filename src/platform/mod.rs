@@ -9,8 +9,25 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod virtual_keyboard;
 #[cfg(target_os = "windows")]
 mod windows;
+
+/// Only Linux has a virtual keyboard; others use another way to press keys.
+#[cfg(not(target_os = "linux"))]
+pub mod virtual_keyboard {
+    use crate::error::{Error, Result};
+    use crate::output::clipboard::Shortcut;
+
+    pub fn is_ready() -> bool {
+        false
+    }
+
+    pub fn press(_shortcut: &Shortcut) -> Result<()> {
+        Err(Error::Platform("no virtual keyboard".to_string()))
+    }
+}
 
 use std::path::PathBuf;
 

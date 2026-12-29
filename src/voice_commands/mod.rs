@@ -6,6 +6,10 @@
 pub mod list;
 
 use std::cmp::Reverse;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::dictionary::{core, normalise, word_ranges};
 use crate::format::fallback::starts_with_term;
@@ -44,12 +48,17 @@ const CLEAR_LEAD_PERCENT: usize = 10;
 /// Similarity (percent) a name needs to be typed, without Enter, as a guess.
 const GUESS_PERCENT: usize = 75;
 
+/// A `/name` at the start of a word: not "and/or", not the "//" of a link.
+static INLINE_COMMAND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^\w/])/([A-Za-z0-9_-]+)").expect("valid regex"));
+
 /// A transcript split into its slash command and the rest.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Spoken {
     /// `None` for ordinary text.
     pub command: Option<SpokenCommand>,
-    /// The text after the command, with [`PASTE_MARKER`] for each "slash paste".
+    /// The text after the command, with [`PASTE_MARKER`] for each "slash paste"
+    /// and `/name` for each inline command.
     pub text: String,
 }
 
@@ -62,7 +71,7 @@ pub struct SpokenCommand {
 }
 
 impl Spoken {
-    /// A transcript in which nothing is a command.
+    /// Text without a leading command.
     pub fn ordinary(text: String) -> Self {
         Self {
             command: None,
@@ -75,17 +84,21 @@ impl Spoken {
     }
 
     /// The text when it must not go to the LLM: a command's arguments of up to
-    /// three words, or nothing but clipboard spots (the LLM answers that there
-    /// is no content).
+    /// three words, or nothing but clipboard spots and inline commands (the LLM
+    /// answers that there is no content).
     pub fn text_as_heard(&self, terms: &[String]) -> Option<String> {
-        let has_words = self
-            .text
-            .replace(PASTE_MARKER, "")
+        let has_words = INLINE_COMMAND
+            .replace_all(&self.text.replace(PASTE_MARKER, ""), "")
             .contains(char::is_alphanumeric);
         if self.command.is_some() {
             let is_short = self.text.split_whitespace().count() <= MAX_SHORT_ARGUMENTS;
+            // The "?" of "slash wait, what?" is not part of the command.
+            let last = self.text.split_whitespace().last().unwrap_or_default();
+            let ends_in_command = !inline_commands(last).is_empty();
             return (is_short || !has_words).then(|| {
-                let text = self.text.trim_end_matches('.');
+                let text = self
+                    .text
+                    .trim_end_matches(|c| c == '.' || (ends_in_command && matches!(c, '?' | '!')));
                 without_sentence_capital(text, terms)
             });
         }
@@ -108,15 +121,15 @@ impl Spoken {
     }
 }
 
-/// Find the slash command and the clipboard spots in a transcript. Without
-/// either, the text is the transcript, unchanged.
+/// Find the slash command, the clipboard spots and the inline commands in a
+/// transcript. Without any, the text is the transcript, unchanged.
 pub fn parse(transcript: &str, known: &[KnownCommand]) -> Spoken {
-    let spoken = parse_from_slash(after_fillers(transcript), known);
+    let mut spoken = parse_from_slash(after_fillers(transcript), known);
     if spoken.is_ordinary() {
-        Spoken::ordinary(transcript.to_string())
-    } else {
-        spoken
+        spoken.text = transcript.to_string();
     }
+    spoken.text = mark_commands(&spoken.text, known);
+    spoken
 }
 
 /// The transcript from "slash" on when only fillers come before it, otherwise
@@ -139,12 +152,7 @@ fn parse_from_slash(transcript: &str, known: &[KnownCommand]) -> Spoken {
         return Spoken::ordinary(text);
     }
 
-    let candidates: Vec<&str> = words[1..]
-        .iter()
-        .map(|range| &text[range.clone()])
-        .take_while(|word| !word.contains(PASTE_MARKER))
-        .take(MAX_NAME_WORDS)
-        .collect();
+    let candidates = name_words(&text, &words[1..]);
     let exact = exact_match(&candidates, known);
     let found = if first == MISHEARD_SLASH {
         exact.filter(|(command, used)| *used == words.len() - 1 && !is_exact_only(&command.name))
@@ -160,6 +168,65 @@ fn parse_from_slash(transcript: &str, known: &[KnownCommand]) -> Spoken {
         command: Some(command),
         text: text[words[used].end..].trim().to_string(),
     }
+}
+
+/// The words after "slash" that can be part of a command name.
+fn name_words<'a>(text: &'a str, words: &[Range<usize>]) -> Vec<&'a str> {
+    words
+        .iter()
+        .map(|range| &text[range.clone()])
+        .take_while(|word| !word.contains(PASTE_MARKER))
+        .take(MAX_NAME_WORDS)
+        .collect()
+}
+
+/// Replace each "slash" and exact command name with `/name`, keeping the
+/// punctuation around it. Only the end of a sentence between a command and a
+/// command or paste right after it is dropped.
+fn mark_commands(text: &str, known: &[KnownCommand]) -> String {
+    let words = word_ranges(text);
+    let mut result = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut after_command = false;
+    let mut i = 0;
+    while i < words.len() {
+        let word = &text[words[i].clone()];
+        let is_paste = word.contains(PASTE_MARKER);
+        let found = (normalise(word) == "slash")
+            .then(|| exact_match(&name_words(text, &words[i + 1..]), known))
+            .flatten();
+        if !is_paste && found.is_none() {
+            i += 1;
+            continue;
+        }
+
+        let lead = word.find(char::is_alphanumeric).unwrap_or_default();
+        let start = words[i].start + if is_paste { 0 } else { lead };
+        let between = &text[copied..start];
+        let is_sentence_end = |c: char| matches!(c, '.' | '?' | '!');
+        if after_command
+            && between
+                .chars()
+                .all(|c| c.is_whitespace() || is_sentence_end(c))
+        {
+            result.extend(between.chars().filter(|c| !is_sentence_end(*c)));
+        } else {
+            result.push_str(between);
+        }
+        copied = start;
+        after_command = found.is_some();
+        if let Some((command, used)) = found {
+            i += used;
+            result.push('/');
+            result.push_str(&command.name);
+            copied = text[..words[i].end]
+                .trim_end_matches(|c: char| !c.is_alphanumeric())
+                .len();
+        }
+        i += 1;
+    }
+    result.push_str(&text[copied..]);
+    result
 }
 
 /// Replace each "slash paste" with the marker, keeping the punctuation around it.
@@ -312,6 +379,27 @@ fn without_sentence_capital(text: &str, terms: &[String]) -> String {
     })
 }
 
+/// The names of the `/name` words in a text, in order.
+pub fn inline_commands(text: &str) -> Vec<&str> {
+    INLINE_COMMAND
+        .captures_iter(text)
+        .filter_map(|found| found.get(1))
+        .map(|name| name.as_str())
+        .collect()
+}
+
+/// Whether a cleaned-up text still has every clipboard spot and inline command
+/// of the transcript, each the same number of times.
+pub fn keeps_spoken_parts(transcript: &str, cleaned: &str) -> bool {
+    let markers = |text: &str| text.matches(PASTE_MARKER).count();
+    let (before, after) = (inline_commands(transcript), inline_commands(cleaned));
+    let count = |names: &[&str], name| names.iter().filter(|n| **n == name).count();
+    markers(transcript) == markers(cleaned)
+        && before
+            .iter()
+            .all(|name| count(&before, *name) == count(&after, *name))
+}
+
 /// Split text at its markers into what to type and where to paste.
 ///
 /// A comma or full stop right after a marker belongs to the spoken "slash
@@ -445,11 +533,112 @@ mod tests {
         for transcript in [
             "We need to slash the price and talk to the vendor.",
             "The date or slash time field is wrong, so check the details.",
+            "The date or slash time field is wrong",
             "",
         ] {
             let spoken = heard(transcript);
             assert_eq!(spoken, Spoken::ordinary(transcript.to_string()));
             assert!(spoken.is_ordinary());
+        }
+    }
+
+    #[test]
+    fn exact_names_after_slash_become_commands_anywhere() {
+        for (transcript, expected) in [
+            ("Then try a slash talk.", "Then try a /talk."),
+            (
+                "Run slash status harness, then (slash Wait, what?) again",
+                "Run /status-harness, then (/wait-what?) again",
+            ),
+            ("First\nslash log out\nthen", "First\n/logout\nthen"),
+            ("or slash talk – maybe", "or /talk – maybe"),
+            ("slashes, a slash slash talk", "slashes, a slash /talk"),
+            // The stop between two commands goes, other punctuation stays.
+            (
+                "Try slash talk. Slash details, slash spec. Then stop.",
+                "Try /talk /details, /spec. Then stop.",
+            ),
+            ("Um, splash of slash talk", "Um, splash of /talk"),
+            ("Uh huh, slash compact.", "Uh huh, /compact."),
+            // Accepted: an ordinary sentence with an exact name.
+            ("We should slash cost by half", "We should /cost by half"),
+        ] {
+            let spoken = heard(transcript);
+            assert_eq!(spoken, Spoken::ordinary(expected.to_string()));
+            assert!(spoken.is_ordinary(), "{transcript}");
+        }
+        for transcript in [
+            "Then a slash detail.",
+            "Then a slash cue the music.",
+            "Then a splash details.",
+            "Then a flash talk.",
+            "Then slash zebra.",
+        ] {
+            assert_eq!(heard(transcript), Spoken::ordinary(transcript.to_string()));
+        }
+    }
+
+    #[test]
+    fn commands_and_pastes_mix_in_one_dictation() {
+        let line = |transcript: &str| {
+            let spoken = heard(transcript);
+            let text = spoken.text_as_heard(&[]).expect("not for the LLM");
+            assert!(spoken.command.as_ref().is_none_or(|c| c.is_clear));
+            spoken.line(&text)
+        };
+        let owner = line("Slash wait what? Slash talk slash paste");
+        assert_eq!(owner, "/wait-what /talk [[PASTE]]");
+        assert_eq!(
+            segments(&owner),
+            [text("/wait-what /talk "), Segment::Paste]
+        );
+        for (transcript, expected) in [
+            (
+                "Slash wait what. Slash talk. Slash paste.",
+                "/wait-what /talk [[PASTE]]",
+            ),
+            ("Slash talk. Slash wait, what?", "/talk /wait-what"),
+            (
+                "Slash details slash status harness high.",
+                "/details /status-harness high",
+            ),
+            (
+                "Slash talk slash spec slash details slash queue slash print.",
+                "/talk /spec /details /queue /print",
+            ),
+            ("Slash paste, slash talk", "[[PASTE]], /talk"),
+        ] {
+            assert_eq!(line(transcript), expected, "{transcript}");
+        }
+
+        assert_eq!(
+            heard("Let's try out a slash paste and then we'll keep going and try a slash talk."),
+            Spoken::ordinary(
+                "Let's try out a [[PASTE]] and then we'll keep going and try a /talk.".to_string()
+            )
+        );
+        assert_eq!(
+            heard("Slash zebra, slash talk"),
+            command("zebra", false, "/talk")
+        );
+    }
+
+    #[test]
+    fn slash_paste_is_never_a_command() {
+        assert_eq!(
+            parse("Try slash paste", &known(&["paste"])),
+            Spoken::ordinary("Try [[PASTE]]".to_string())
+        );
+    }
+
+    #[test]
+    fn inline_commands_are_found_in_text() {
+        for (text, expected) in [
+            ("/talk, then `/wait-what`.", vec!["talk", "wait-what"]),
+            ("(/talk) /talk", vec!["talk", "talk"]),
+            ("and/or 1/2 / http://x", vec![]),
+        ] {
+            assert_eq!(inline_commands(text), expected, "{text}");
         }
     }
 
@@ -517,7 +706,7 @@ mod tests {
         }
         for transcript in [
             "Um, we need to slash the price.",
-            "Uh huh, slash compact.",
+            "Uh huh, slash compacts.",
             "Um.",
         ] {
             assert_eq!(

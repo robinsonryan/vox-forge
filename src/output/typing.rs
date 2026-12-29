@@ -87,6 +87,10 @@ impl super::TextOutput for TypingOutput {
         })
     }
 
+    fn can_paste(&self) -> bool {
+        super::clipboard::can_press()
+    }
+
     fn clipboard_has_text(&self) -> bool {
         super::clipboard::has_text()
     }

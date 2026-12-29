@@ -151,6 +151,11 @@ async fn run_daemon(config: config::Config, platform: Box<dyn platform::Platform
         }
     }
 
+    // Created early, so the compositor knows it before the first paste
+    if platform.is_wayland() && platform::virtual_keyboard::is_ready() {
+        info!("Virtual keyboard for paste shortcuts ready");
+    }
+
     // Start vLLM sidecar if needed for the selected STT provider
     let (venv_path, endpoint) = match config.transcription.provider.as_str() {
         "cohere_transcribe" => (

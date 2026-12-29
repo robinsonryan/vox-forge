@@ -1,6 +1,8 @@
 //! Clipboard-paste output delivery.
 //!
-//! On Wayland: uses `wl-copy` to set clipboard and `wtype` to simulate Ctrl+V.
+//! On Wayland: uses `wl-copy` to set clipboard and presses Ctrl+V on a kernel
+//! virtual keyboard. `wtype` is not used for shortcuts: a compositor that
+//! ignores its modifiers types the letter instead.
 //! On X11: uses arboard + enigo.
 //!
 //! Also presses the paste shortcut for "slash paste", which leaves the
@@ -20,8 +22,12 @@ pub fn paste_text(text: &str) -> Result<()> {
     }
 }
 
-/// Wayland paste using `wl-copy` + `wtype`.
+/// Wayland paste using `wl-copy` and the virtual keyboard.
 fn paste_wayland(text: &str) -> Result<()> {
+    if !can_press() {
+        return Err(Error::Output(NO_KEYBOARD.to_string()));
+    }
+
     // Save current clipboard (best-effort)
     let saved = std::process::Command::new("wl-paste")
         .arg("--no-newline")
@@ -50,15 +56,10 @@ fn paste_wayland(text: &str) -> Result<()> {
     // Brief delay to let clipboard settle
     std::thread::sleep(Duration::from_millis(50));
 
-    // Simulate Ctrl+V using wtype
-    let status = std::process::Command::new("wtype")
-        .args(["-M", "ctrl", "-P", "v", "-m", "ctrl", "-p", "v"])
-        .status()
-        .map_err(|e| Error::Output(format!("Failed to run wtype: {e}")))?;
-
-    if !status.success() {
-        return Err(Error::Output("wtype paste simulation failed".to_string()));
-    }
+    crate::platform::virtual_keyboard::press(&Shortcut {
+        modifiers: vec![Modifier::Ctrl],
+        key: ShortcutKey::Char('v'),
+    })?;
 
     // Delay for the target application to process the paste
     std::thread::sleep(Duration::from_millis(100));
@@ -119,15 +120,24 @@ fn paste_x11(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// What to tell the user when [`can_press`] is false.
+pub const NO_KEYBOARD: &str = "Pasting needs access to /dev/uinput. See the README.";
+
+/// Whether a paste shortcut can be pressed: always on X11, and on Wayland only
+/// with a virtual keyboard.
+pub fn can_press() -> bool {
+    !crate::platform::is_wayland() || crate::platform::virtual_keyboard::is_ready()
+}
+
 /// The keys that paste in the focused app.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shortcut {
-    modifiers: Vec<Modifier>,
-    key: ShortcutKey,
+    pub modifiers: Vec<Modifier>,
+    pub key: ShortcutKey,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ShortcutKey {
+pub enum ShortcutKey {
     Char(char),
     Insert,
 }
@@ -164,37 +174,12 @@ impl Shortcut {
     /// Press the shortcut and give the app time to paste.
     pub fn press(&self) -> Result<()> {
         if crate::platform::is_wayland() {
-            let status = std::process::Command::new("wtype")
-                .args(self.wtype_args())
-                .status()
-                .map_err(|e| Error::Output(format!("Failed to run wtype: {e}")))?;
-            if !status.success() {
-                return Err(Error::Output("wtype paste shortcut failed".to_string()));
-            }
+            crate::platform::virtual_keyboard::press(self)?;
         } else {
             self.press_x11()?;
         }
         std::thread::sleep(Duration::from_millis(100));
         Ok(())
-    }
-
-    fn wtype_args(&self) -> Vec<String> {
-        let key = match self.key {
-            ShortcutKey::Char(c) => c.to_string(),
-            ShortcutKey::Insert => "Insert".to_string(),
-        };
-        let names = self.modifiers.iter().map(|modifier| match modifier {
-            Modifier::Ctrl => "ctrl",
-            Modifier::Shift => "shift",
-            Modifier::Alt => "alt",
-            Modifier::Super => "logo",
-        });
-        let hold = names.clone().flat_map(|name| ["-M", name]);
-        let release = names.rev().flat_map(|name| ["-m", name]);
-        hold.chain(["-k", key.as_str()])
-            .chain(release)
-            .map(String::from)
-            .collect()
     }
 
     fn press_x11(&self) -> Result<()> {
@@ -260,17 +245,6 @@ fn offers_text(types: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shortcut_becomes_key_presses() {
-        let args = |text| Shortcut::parse(text).expect("valid").wtype_args().join(" ");
-        assert_eq!(
-            args("ctrl+shift+v"),
-            "-M ctrl -M shift -k v -m shift -m ctrl"
-        );
-        assert_eq!(args("Shift + Insert"), "-M shift -k Insert -m shift");
-        assert_eq!(args("Super+V"), "-M logo -k v -m logo");
-    }
 
     #[test]
     fn the_default_shortcut_is_the_default_setting() {
