@@ -32,8 +32,8 @@
       "summary": "In raw mode or when the LLM is down, the fallback capitalises the first character, so a lowercase term at the start of a dictation is misspelled again (ddev becomes Ddev).",
       "scope": "module",
       "outcome": "fixed",
-      "fixed_in": "78bc60b55c0b5b22f1a0ae88b8e938f7f8b28519",
-      "reason": null,
+      "fixed_in": "90ca192a17a8f0e36ff28d612ecd8ee8db23a1b9",
+      "reason": "not addressed, re-review round 1: only one-word terms are recognised; a multi-word term at the start is still capitalised (gRPC gateway becomes GRPC gateway), and so is a possessive (ddev's becomes Ddev's).",
       "found_by": [
         "fable",
         "codex"
@@ -185,6 +185,28 @@
       "evidence": "The CLI test covers only parsing a normal filename. Inspection of src/dictionary.rs:322-384 found round-trip, mixed blank-line/duplicate, nonexistent-file and comment tests, but none of these input classes. No test exercises the import-and-save command path in src/main.rs:463-466.",
       "direction": "Add behavioral coverage for those reachable classes, asserting persisted results and unchanged configuration after failures; exercise simultaneous imports against the same configuration.",
       "dimension": 5
+    },
+    {
+      "id": 13,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 186,
+      "summary": "A spelling match crosses the end of a sentence when the term contains a full stop: with Next.js in the list, \"what comes next. JS frameworks\" becomes \"what comes Next.js frameworks\".",
+      "scope": "module",
+      "outcome": "fixed",
+      "fixed_in": "90ca192a17a8f0e36ff28d612ecd8ee8db23a1b9",
+      "reason": null
+    },
+    {
+      "id": 14,
+      "severity": "minor",
+      "file": "src/dictionary.rs",
+      "line": 117,
+      "summary": "An ordinary hyphenated word that differs from a term only in capitals is now rewritten: \"x-ray\" becomes X-Ray, and a sentence-initial \"Follow-up\" becomes follow-up.",
+      "scope": "module",
+      "outcome": "fixed",
+      "fixed_in": "90ca192a17a8f0e36ff28d612ecd8ee8db23a1b9",
+      "reason": null
     }
   ],
   "engines": [
