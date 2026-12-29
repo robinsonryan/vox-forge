@@ -30,7 +30,28 @@ caps the result.
 
 ## Ledger: word list
 
-Filled in after the experiment (which stage can apply the list, measured on real misses).
+Measured 2026-12-29 on 12 synthetic clips (27 checked names/phrases) and six real misses:
+
+| Setup | Correct of 27 |
+|---|---|
+| Laptop engine (v3), raw | 20 |
+| Server engine (v2 + word list), raw | 24 |
+| v3 + list, old cleanup prompts | 23-24, and it answered or dropped some dictations |
+| v3 + list + spelling pass + new prompts | 25 |
+| Server engine + the same | 25-26 |
+
+| ID | Requirement | Implementation | Tests | Status |
+|---|---|---|---|---|
+| W1 | One list, `dictionary.custom_terms`, drives everything | | | open |
+| W2 | Spelling pass after every STT provider: runs of 1-4 words that equal a term ignoring case, spaces and punctuation become the term ("CC stake" -> "CCStake", "D dev" -> "ddev"), so it also works when the LLM times out or mode is raw | | | open |
+| W3 | Spelling pass leaves a single ordinary word alone: a one-word match differing only in case is changed only if the heard word has a capital after its first letter ("SIFT"/"TailScale" yes; "sift"/"Helm" no) | | | open |
+| W4 | Punctuation around a match is kept; a run never crosses a sentence or clause mark | | | open |
+| W5 | Prompts: never answer or act on the dictation, keep every sentence, treat the list as names likely misheard; code mode carries the full standard rules | `prompts/*.txt` | | open |
+| W6 | The transcript is sent to the LLM inside `<transcript>` tags, for every LLM provider | | | open |
+| W7 | Config reload picks up list changes without a restart | | | open |
+| W8 | `dictionary import <file>` accepts the speech server's `words.txt` (`#` comments skipped) from the CLI | | | open |
+| W9 | README documents the word list | | | open |
+| N2 | Non-goal: switching the engine to sherpa-onnx for in-engine word boosting (at most one more correct of 27, for a second engine and a 660 MB model) | — | — | excluded |
 
 ## Decisions
 
