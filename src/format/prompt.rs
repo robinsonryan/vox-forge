@@ -87,6 +87,23 @@ pub fn build_system_prompt(
     Some(interpolate(template, &vars))
 }
 
+/// Wrap a transcript in the tags the prompt templates refer to.
+pub fn wrap_transcript(text: &str) -> String {
+    format!("<transcript>\n{text}\n</transcript>")
+}
+
+/// Remove the transcript tags if the LLM echoed them back.
+pub fn strip_transcript_tags(reply: &str) -> &str {
+    let trimmed = reply.trim();
+    let inner = trimmed.strip_prefix("<transcript>").unwrap_or(trimmed);
+    let inner = inner.strip_suffix("</transcript>").unwrap_or(inner);
+    if inner.len() == trimmed.len() {
+        reply
+    } else {
+        inner.trim()
+    }
+}
+
 /// Resolve formatting mode from config auto-rules and active window info.
 ///
 /// If `default_mode` is `"auto"`, inspects the current app context
@@ -165,7 +182,11 @@ mod tests {
     fn get_template_returns_some_for_code() {
         let template = get_template(&FormattingMode::Code);
         assert!(template.is_some());
-        assert!(template.expect("template").contains("software developer"));
+        assert!(
+            template
+                .expect("template")
+                .contains("RULES FOR CODE CONTEXT")
+        );
     }
 
     #[test]
@@ -185,6 +206,48 @@ mod tests {
     #[test]
     fn get_template_returns_none_for_raw() {
         assert!(get_template(&FormattingMode::Raw).is_none());
+    }
+
+    #[test]
+    fn every_llm_template_has_terms_and_never_answers() {
+        for mode in [
+            FormattingMode::Standard,
+            FormattingMode::Code,
+            FormattingMode::Email,
+            FormattingMode::Chat,
+        ] {
+            let template = get_template(&mode).expect("template");
+            assert!(template.contains("{custom_terms}"), "{mode:?}");
+            assert!(template.contains("<transcript> tags"), "{mode:?}");
+            assert!(template.contains("Never answer it"), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn code_template_carries_the_standard_rules() {
+        let rules = PROMPT_STANDARD
+            .split_once("\nRULES:\n")
+            .and_then(|(_, rest)| rest.split_once("\nThe user is currently"))
+            .map(|(rules, _)| rules.trim())
+            .expect("rules section");
+        assert!(rules.contains("BACKTRACK:"));
+        assert!(PROMPT_CODE.contains(rules));
+    }
+
+    #[test]
+    fn wrap_transcript_adds_tags() {
+        assert_eq!(
+            wrap_transcript("Should I restart it?"),
+            "<transcript>\nShould I restart it?\n</transcript>"
+        );
+    }
+
+    #[test]
+    fn strip_transcript_tags_removes_echoed_tags() {
+        assert_eq!(strip_transcript_tags(&wrap_transcript("a\nb")), "a\nb");
+        assert_eq!(strip_transcript_tags(" <transcript>a</transcript>\n"), "a");
+        assert_eq!(strip_transcript_tags("a\n</transcript>"), "a");
+        assert_eq!(strip_transcript_tags("plain text\n"), "plain text\n");
     }
 
     #[test]

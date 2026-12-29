@@ -2,6 +2,8 @@
 //!
 //! Uses clap derive to define the full command structure for `voxforge`.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 /// Vox Forge -- Cross-platform voice dictation.
@@ -72,6 +74,7 @@ pub enum Command {
     },
 
     /// Dictionary management
+    #[command(alias = "dictionary")]
     Dict {
         #[command(subcommand)]
         action: DictAction,
@@ -165,6 +168,12 @@ pub enum DictAction {
     Remove {
         /// The term to remove
         term: String,
+    },
+
+    /// Add every term from a text file (one per line, `#` starts a comment)
+    Import {
+        /// Path to the text file
+        file: PathBuf,
     },
 }
 
@@ -280,4 +289,23 @@ pub enum AuthAction {
         /// Provider name (anthropic, openai)
         provider: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dict_import_takes_a_file() {
+        for name in ["dict", "dictionary"] {
+            let cli = Cli::try_parse_from(["voxforge", name, "import", "words.txt"])
+                .expect("should parse");
+            assert!(matches!(
+                cli.command,
+                Some(Command::Dict {
+                    action: DictAction::Import { file }
+                }) if file == std::path::Path::new("words.txt")
+            ));
+        }
+    }
 }

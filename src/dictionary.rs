@@ -5,6 +5,7 @@
 //! can be formatted for injection into LLM prompts so the model respects
 //! domain-specific vocabulary.
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::config::Config;
@@ -58,22 +59,155 @@ pub fn format_terms_for_prompt(config: &Config) -> String {
     }
 }
 
+/// Most words a speech engine may split one term into.
+const MAX_RUN_WORDS: usize = 4;
+
+/// Rewrite words in a transcript that are a dictionary term spelled differently.
+///
+/// A run of up to four words that equals a term once case, spaces and
+/// punctuation are ignored becomes the term ("CC stake" -> `CCStake`). A
+/// single word that differs only in case is changed only if it has a capital
+/// after its first letter, so "sift" stays a verb when "Sift" is a term.
+pub fn apply_terms(text: &str, terms: &[String]) -> String {
+    let terms: Vec<(String, &str)> = terms
+        .iter()
+        .map(|term| (normalise(term), term.trim()))
+        .filter(|(key, _)| !key.is_empty())
+        .collect();
+    let words = word_ranges(text);
+
+    let mut result = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < words.len() {
+        let longest = MAX_RUN_WORDS.min(words.len() - i);
+        let found = (1..=longest)
+            .rev()
+            .find_map(|n| match_run(text, &words[i..i + n], &terms).map(|m| (n, m)));
+        if let Some((n, (range, term))) = found {
+            result.push_str(&text[copied..range.start]);
+            result.push_str(term);
+            copied = range.end;
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    result.push_str(&text[copied..]);
+    result
+}
+
+/// Find the term a run of words stands for, and the part of `text` it replaces.
+fn match_run<'a>(
+    text: &str,
+    run: &[Range<usize>],
+    terms: &[(String, &'a str)],
+) -> Option<(Range<usize>, &'a str)> {
+    let first = &text[run.first()?.clone()];
+    let (last_range, before_last) = run.split_last()?;
+    let last = &text[last_range.clone()];
+    let span = &text[run.first()?.start..last_range.end];
+
+    let crosses_break =
+        span.contains('\n') || before_last.iter().any(|w| ends_clause(&text[w.clone()]));
+    if crosses_break || core(first).is_empty() || core(last).is_empty() {
+        return None;
+    }
+
+    let heard = core(span);
+    let key = normalise(heard);
+    let mut candidates = terms.iter().filter(|(k, _)| *k == key).map(|(_, t)| *t);
+    let term = candidates
+        .clone()
+        .find(|t| core(t) == heard)
+        .or_else(|| candidates.next())?;
+
+    let case_only = heard.to_lowercase() == core(term).to_lowercase();
+    if run.len() == 1 && case_only && !heard.chars().skip(1).any(char::is_uppercase) {
+        return None;
+    }
+
+    // Punctuation the term itself starts or ends with ("C#") may already be there.
+    let (span_lead, span_trail) = edges(span);
+    let (term_lead, term_trail) = edges(term);
+    let mut start = run.first()?.start + span_lead.len();
+    let mut end = last_range.end - span_trail.len();
+    if span_lead.ends_with(term_lead) {
+        start -= term_lead.len();
+    }
+    if span_trail.starts_with(term_trail) {
+        end += term_trail.len();
+    }
+    Some((start..end, term))
+}
+
+/// Byte ranges of the whitespace-separated words in `text`.
+fn word_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() {
+            words.extend(start.take().map(|s| s..i));
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    words.extend(start.map(|s| s..text.len()));
+    words
+}
+
+/// Lowercase letters and digits only.
+fn normalise(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// `text` without its leading and trailing punctuation.
+fn core(text: &str) -> &str {
+    text.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// The leading and trailing punctuation of `text`.
+fn edges(text: &str) -> (&str, &str) {
+    let lead = text.len()
+        - text
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .len();
+    let trail = text.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+    (&text[..lead], &text[trail..])
+}
+
+/// Whether a word ends a sentence or clause, closing quotes included.
+fn ends_clause(word: &str) -> bool {
+    edges(word).1.contains(['.', ',', '?', '!', ';', ':'])
+}
+
 /// Import terms from a newline-delimited text file.
 ///
-/// Blank lines and duplicates are skipped. Returns the number of new
-/// terms that were added.
-#[allow(dead_code)]
+/// Blank lines, `#` comments and duplicates are skipped. A `#` starts a
+/// comment only at the start of a line or after a space, so `C#` is a term.
+/// Returns the number of new terms that were added.
 pub fn import_from_file(config: &mut Config, path: &Path) -> Result<usize> {
     let content = std::fs::read_to_string(path)?;
     let mut count = 0;
     for line in content.lines() {
-        let term = line.trim().to_string();
+        let term = without_comment(line).trim().to_string();
         if !term.is_empty() && !config.dictionary.custom_terms.contains(&term) {
             config.dictionary.custom_terms.push(term);
             count += 1;
         }
     }
     Ok(count)
+}
+
+/// The part of an import line before its `#` comment.
+fn without_comment(line: &str) -> &str {
+    let comment = line
+        .char_indices()
+        .find(|&(i, c)| c == '#' && !line[..i].ends_with(|p: char| !p.is_whitespace()));
+    comment.map_or(line, |(i, _)| &line[..i])
 }
 
 /// Export terms to a newline-delimited text file.
@@ -229,5 +363,128 @@ mod tests {
         let mut config = empty_config();
         let result = import_from_file(&mut config, Path::new("/tmp/voxforge-no-such-file.txt"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn import_skips_comments() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("words.txt");
+        std::fs::write(
+            &path,
+            "# Names, one per line.\n\nPennywise\n  # Church\nward council  # two words\nC#\n",
+        )
+        .expect("write");
+
+        let mut config = empty_config();
+        let count = import_from_file(&mut config, &path).expect("import");
+        assert_eq!(count, 3);
+        assert_eq!(
+            config.dictionary.custom_terms,
+            vec!["Pennywise", "ward council", "C#"]
+        );
+    }
+
+    // ── apply_terms ──────────────────────────────────────────────────
+
+    fn apply(text: &str, terms: &[&str]) -> String {
+        let terms: Vec<String> = terms.iter().map(ToString::to_string).collect();
+        apply_terms(text, &terms)
+    }
+
+    #[test]
+    fn apply_terms_joins_split_words() {
+        assert_eq!(apply("CC stake branch.", &["CCStake"]), "CCStake branch.");
+        assert_eq!(apply("run D dev quality", &["ddev"]), "run ddev quality");
+        assert_eq!(
+            apply("open the gym box app", &["TheGymBox"]),
+            "open TheGymBox app"
+        );
+        assert_eq!(apply("a w s s o", &["awsso"]), "a w s s o");
+        assert_eq!(apply("a f w d", &["AFWD"]), "AFWD");
+    }
+
+    #[test]
+    fn apply_terms_prefers_the_longest_run() {
+        assert_eq!(
+            apply("the harness dev tool", &["HARNESS", "harness-dev"]),
+            "the harness-dev tool"
+        );
+    }
+
+    #[test]
+    fn apply_terms_changes_words_that_differ_in_punctuation() {
+        assert_eq!(apply("Harness Dev", &["harness-dev"]), "harness-dev");
+        assert_eq!(apply("use harnessdev", &["harness-dev"]), "use harness-dev");
+        assert_eq!(apply("harness-dev", &["HarnessDev"]), "HarnessDev");
+    }
+
+    #[test]
+    fn apply_terms_leaves_ordinary_words_alone() {
+        for text in [
+            "sift through",
+            "Sift through",
+            "Helm app",
+            "helm app",
+            "- sift it",
+        ] {
+            assert_eq!(apply(text, &["SIFT", "HELM"]), text);
+        }
+        assert_eq!(apply("sift through", &["Sift", "Helm"]), "sift through");
+        assert_eq!(apply("Helm app", &["Sift", "helm"]), "Helm app");
+    }
+
+    #[test]
+    fn apply_terms_fixes_odd_capitals_in_one_word() {
+        assert_eq!(apply("SIFT", &["Sift"]), "Sift");
+        assert_eq!(apply("TailScale?", &["Tailscale"]), "Tailscale?");
+    }
+
+    #[test]
+    fn apply_terms_keeps_surrounding_punctuation() {
+        assert_eq!(
+            apply("(\"CC stake\"), then", &["CCStake"]),
+            "(\"CCStake\"), then"
+        );
+    }
+
+    #[test]
+    fn apply_terms_does_not_cross_clause_marks() {
+        for mark in ['.', ',', '?', '!', ';', ':'] {
+            let text = format!("tail{mark} Scale");
+            assert_eq!(apply(&text, &["Tailscale"]), text);
+            let quoted = format!("\"tail{mark}\" Scale");
+            assert_eq!(apply(&quoted, &["Tailscale"]), quoted);
+        }
+    }
+
+    #[test]
+    fn apply_terms_preserves_other_whitespace() {
+        assert_eq!(
+            apply("one\n\nCC  stake\ttwo  \n", &["CCStake"]),
+            "one\n\nCCStake\ttwo  \n"
+        );
+        // A line break is never swallowed by a match.
+        assert_eq!(apply("tail\nScale", &["Tailscale"]), "tail\nScale");
+    }
+
+    #[test]
+    fn apply_terms_does_not_double_a_terms_own_punctuation() {
+        assert_eq!(apply("C# and C++, ok", &["C#"]), "C# and C++, ok");
+        assert_eq!(apply("the .Net, net", &[".NET"]), "the .Net, net");
+        assert_eq!(apply("the .NeT, net", &[".NET"]), "the .NET, net");
+        assert_eq!(apply("a vitamin C pill", &["C#"]), "a vitamin C pill");
+    }
+
+    #[test]
+    fn apply_terms_keeps_a_word_already_spelled_as_some_term() {
+        assert_eq!(apply("SIFT", &["Sift", "SIFT"]), "SIFT");
+    }
+
+    #[test]
+    fn apply_terms_without_usable_terms_returns_text() {
+        let text = " CC stake,\n -- done ";
+        assert_eq!(apply(text, &[]), text);
+        assert_eq!(apply(text, &["", "--"]), text);
+        assert_eq!(apply("", &["Sift"]), "");
     }
 }

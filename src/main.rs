@@ -460,6 +460,11 @@ fn handle_dict_action(action: DictAction, config: &mut config::Config) -> Result
             config.save()?;
             println!("Removed: {term}");
         }
+        DictAction::Import { file } => {
+            let added = dictionary::import_from_file(config, &file)?;
+            config.save()?;
+            println!("Added {added} terms.");
+        }
     }
     Ok(())
 }

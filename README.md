@@ -322,13 +322,20 @@ voxforge status   # Check daemon status
 
 ### Dictionary
 
-Add custom terms to improve recognition of domain-specific words:
+List the names and terms the speech engine gets wrong:
 
 ```bash
 voxforge dict add "Kubernetes"
 voxforge dict list
 voxforge dict remove "Kubernetes"
+voxforge dict import words.txt   # one term per line, # starts a comment
+voxforge reload-config           # apply CLI changes to a running daemon
 ```
+
+The list is `custom_terms` under `[dictionary]` in the config file, and the Dictionary tab in settings edits the same list. It works in two steps, with every speech engine:
+
+1. **Spelling pass.** Up to four words in a row that match a term, ignoring case, spaces and punctuation, become the term: "CC stake" → "CCStake", "D dev" → "ddev". This also works in raw mode and when the LLM is unavailable. A single word that differs only in capitals is changed only if it has a capital after its first letter, so "SIFT" becomes "Sift" but "sift through the logs" stays as it is.
+2. **LLM cleanup.** The list goes into the formatting prompt, so the LLM can fix words that only sound like a term.
 
 ### Corrections
 

@@ -427,11 +427,16 @@ impl App {
                     "[transcribed] ({}ms) \"{}\"",
                     result.duration_ms, result.text
                 );
+                let text = crate::dictionary::apply_terms(
+                    &result.text,
+                    &self.config.dictionary.custom_terms,
+                );
+                if text != result.text {
+                    println!("[dictionary] \"{text}\"");
+                }
                 self.state_machine
-                    .handle_event(DictationEvent::TranscriptionComplete {
-                        text: result.text.clone(),
-                    });
-                Some(result.text)
+                    .handle_event(DictationEvent::TranscriptionComplete { text: text.clone() });
+                Some(text)
             }
             Err(e) => {
                 tracing::error!("[error] Transcription failed: {e}");
@@ -472,13 +477,15 @@ impl App {
         if let Some(prompt_text) = system_prompt {
             match tokio::time::timeout(
                 std::time::Duration::from_millis(self.config.formatting.timeout_ms),
-                self.llm.format(&prompt_text, transcript),
+                self.llm
+                    .format(&prompt_text, &prompt::wrap_transcript(transcript)),
             )
             .await
             {
                 Ok(Ok(result)) => {
-                    tracing::info!("[formatted] ({}ms) \"{}\"", result.duration_ms, result.text);
-                    result.text
+                    let text = prompt::strip_transcript_tags(&result.text);
+                    tracing::info!("[formatted] ({}ms) \"{text}\"", result.duration_ms);
+                    text.to_string()
                 }
                 Ok(Err(e)) => {
                     tracing::warn!("[warning] LLM failed: {e}");
