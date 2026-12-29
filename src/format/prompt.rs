@@ -92,16 +92,13 @@ pub fn wrap_transcript(text: &str) -> String {
     format!("<transcript>\n{text}\n</transcript>")
 }
 
-/// Remove the transcript tags if the LLM echoed them back.
+/// Remove the transcript tags if the LLM echoed them back. A lone tag was dictated.
 pub fn strip_transcript_tags(reply: &str) -> &str {
-    let trimmed = reply.trim();
-    let inner = trimmed.strip_prefix("<transcript>").unwrap_or(trimmed);
-    let inner = inner.strip_suffix("</transcript>").unwrap_or(inner);
-    if inner.len() == trimmed.len() {
-        reply
-    } else {
-        inner.trim()
-    }
+    reply
+        .trim()
+        .strip_prefix("<transcript>")
+        .and_then(|rest| rest.strip_suffix("</transcript>"))
+        .map_or(reply, str::trim)
 }
 
 /// Resolve formatting mode from config auto-rules and active window info.
@@ -246,8 +243,23 @@ mod tests {
     fn strip_transcript_tags_removes_echoed_tags() {
         assert_eq!(strip_transcript_tags(&wrap_transcript("a\nb")), "a\nb");
         assert_eq!(strip_transcript_tags(" <transcript>a</transcript>\n"), "a");
-        assert_eq!(strip_transcript_tags("a\n</transcript>"), "a");
         assert_eq!(strip_transcript_tags("plain text\n"), "plain text\n");
+    }
+
+    #[test]
+    fn strip_transcript_tags_keeps_a_dictated_tag() {
+        for reply in [
+            "Close it with </transcript>",
+            "<transcript> is the opening tag",
+            "Use <transcript> and </transcript>",
+            "<transcript>",
+        ] {
+            assert_eq!(strip_transcript_tags(reply), reply);
+        }
+        assert_eq!(
+            strip_transcript_tags(&wrap_transcript("Close it with </transcript>")),
+            "Close it with </transcript>"
+        );
     }
 
     #[test]
