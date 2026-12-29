@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcCommand {
-    Toggle,
+    Toggle {
+        /// Skip auto-enter for the dictation this toggle starts.
+        #[serde(default)]
+        no_enter: bool,
+    },
     Cancel,
     Stop,
     Status,
@@ -187,10 +191,18 @@ mod tests {
 
     #[test]
     fn ipc_command_toggle_roundtrip() {
-        let cmd = IpcCommand::Toggle;
+        let cmd = IpcCommand::Toggle { no_enter: false };
         let json = serde_json::to_string(&cmd).expect("serialize");
         let parsed: IpcCommand = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(parsed, IpcCommand::Toggle);
+        assert_eq!(parsed, IpcCommand::Toggle { no_enter: false });
+    }
+
+    #[test]
+    fn ipc_command_toggle_no_enter_roundtrip() {
+        let cmd = IpcCommand::Toggle { no_enter: true };
+        let json = serde_json::to_string(&cmd).expect("serialize");
+        let parsed: IpcCommand = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, IpcCommand::Toggle { no_enter: true });
     }
 
     #[test]
@@ -237,7 +249,7 @@ mod tests {
     fn ipc_command_deserializes_from_tagged_json() {
         let json = r#"{"cmd":"toggle"}"#;
         let cmd: IpcCommand = serde_json::from_str(json).expect("deserialize");
-        assert_eq!(cmd, IpcCommand::Toggle);
+        assert_eq!(cmd, IpcCommand::Toggle { no_enter: false });
     }
 
     #[test]
@@ -301,7 +313,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
             // Send a command from the client
-            let response = send_command(&socket_path, IpcCommand::Toggle)
+            let response = send_command(&socket_path, IpcCommand::Toggle { no_enter: false })
                 .await
                 .expect("send command");
             assert!(response.ok);
@@ -309,7 +321,7 @@ mod tests {
 
             // Verify the server received the command
             let received = rx.recv().await.expect("receive command");
-            assert_eq!(received, IpcCommand::Toggle);
+            assert_eq!(received, IpcCommand::Toggle { no_enter: false });
 
             server_handle.abort();
         }

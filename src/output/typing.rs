@@ -42,7 +42,7 @@ impl TypingOutput {
 }
 
 impl super::TextOutput for TypingOutput {
-    fn output_text(&self, text: &str, app_executable: &str) -> Result<()> {
+    fn output_text(&self, text: &str, app_executable: &str, allow_enter: bool) -> Result<()> {
         if self.should_use_clipboard(app_executable) {
             return super::clipboard::paste_text(text);
         }
@@ -53,7 +53,7 @@ impl super::TextOutput for TypingOutput {
             type_x11(text, self.keystroke_delay_ms)?;
         }
 
-        if self.auto_enter {
+        if self.auto_enter && allow_enter {
             if self.auto_enter_delay_ms > 0 && wait_for_escape(self.auto_enter_delay_ms) {
                 tracing::info!("Auto-enter cancelled by Escape");
             } else {

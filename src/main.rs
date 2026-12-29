@@ -73,8 +73,8 @@ async fn main() -> Result<()> {
             ui::app::SettingsApp::run(config)
                 .map_err(|e| anyhow::anyhow!("Settings window error: {e}"))?;
         }
-        Some(Command::Toggle) => {
-            send_ipc_command(platform.as_ref(), ipc::IpcCommand::Toggle).await?;
+        Some(Command::Toggle { no_enter }) => {
+            send_ipc_command(platform.as_ref(), ipc::IpcCommand::Toggle { no_enter }).await?;
         }
         Some(Command::Cancel) => {
             send_ipc_command(platform.as_ref(), ipc::IpcCommand::Cancel).await?;
@@ -287,7 +287,9 @@ async fn spawn_tray(
                 while let Some(action) = tray_rx.recv().await {
                     match action {
                         ui::tray::TrayAction::ToggleRecording => {
-                            let _ = hotkey_tx.send(hotkey::listener::HotkeyEvent::TogglePressed);
+                            let _ = hotkey_tx.send(hotkey::listener::HotkeyEvent::TogglePressed {
+                                no_enter: false,
+                            });
                         }
                         ui::tray::TrayAction::Recalibrate => {
                             let _ = daemon_cmd_tx.send(app::DaemonCommand::Recalibrate);
@@ -344,8 +346,9 @@ fn spawn_ipc(
         tokio::spawn(async move {
             while let Some(cmd) = ipc_rx.recv().await {
                 match cmd {
-                    ipc::IpcCommand::Toggle => {
-                        let _ = hotkey_tx.send(hotkey::listener::HotkeyEvent::TogglePressed);
+                    ipc::IpcCommand::Toggle { no_enter } => {
+                        let _ = hotkey_tx
+                            .send(hotkey::listener::HotkeyEvent::TogglePressed { no_enter });
                     }
                     ipc::IpcCommand::Cancel => {
                         let _ = hotkey_tx.send(hotkey::listener::HotkeyEvent::CancelPressed);
@@ -607,7 +610,7 @@ fn handle_test_action(action: TestAction, config: &config::Config) -> Result<()>
         }
         TestAction::Type => {
             let type_output = output::typing::TypingOutput::new(5, false, 0, vec![]);
-            output::TextOutput::output_text(&type_output, "Hello from VoxForge!", "")?;
+            output::TextOutput::output_text(&type_output, "Hello from VoxForge!", "", true)?;
             println!("Typed: Hello from VoxForge!");
         }
         TestAction::Context => {

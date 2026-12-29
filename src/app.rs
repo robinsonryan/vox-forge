@@ -17,7 +17,7 @@ use crate::output::TextOutput;
 use crate::output::typing::TypingOutput;
 use crate::providers::llm::LlmProvider;
 use crate::providers::stt::SttProvider;
-use crate::state::{DictationCommand, DictationEvent, DictationStateMachine};
+use crate::state::{DictationCommand, DictationEvent, DictationState, DictationStateMachine};
 use crate::ui::tray::{TrayHandle, TrayState};
 
 /// Commands sent to the daemon from IPC or the tray (not hotkey events).
@@ -95,6 +95,8 @@ pub struct App {
     correction_log: CorrectionLog,
     state_machine: DictationStateMachine,
     tray: Option<TrayHandle>,
+    /// Set by the toggle press that started the current dictation.
+    skip_enter: bool,
 }
 
 impl App {
@@ -116,12 +118,26 @@ impl App {
             correction_log,
             state_machine: DictationStateMachine::new(),
             tray,
+            skip_enter: false,
         }
     }
 
     async fn set_tray_state(&self, state: TrayState) {
         if let Some(ref tray) = self.tray {
             tray.set_state(state).await;
+        }
+    }
+
+    /// Show the user-facing side effect of a state-machine command issued
+    /// mid-pipeline (e.g. "No speech detected", transcription errors).
+    fn surface(command: &DictationCommand) {
+        match command {
+            DictationCommand::Notify { message } => crate::notify::notify("VoxForge", message),
+            DictationCommand::HandleError { message } => {
+                tracing::error!("Error: {message}");
+                crate::notify::notify_error(message);
+            }
+            _ => {}
         }
     }
 
@@ -193,7 +209,12 @@ impl App {
             {
                 Ok(Some(hotkey_event)) => {
                     let dictation_event = match hotkey_event {
-                        HotkeyEvent::TogglePressed => {
+                        HotkeyEvent::TogglePressed { no_enter } => {
+                            // Only the press that starts a dictation decides
+                            // auto-enter; a manual stop press doesn't change it.
+                            if *self.state_machine.state() == DictationState::Idle {
+                                self.skip_enter = no_enter;
+                            }
                             if is_push_to_talk {
                                 DictationEvent::HotkeyPressed
                             } else {
@@ -387,8 +408,10 @@ impl App {
                                             "[skipped] Recording too short ({}ms < {}ms minimum)",
                                             buffer.duration_ms, self.config.audio.min_recording_ms
                                         );
-                                        self.state_machine
+                                        let cmd = self
+                                            .state_machine
                                             .handle_event(DictationEvent::RecordingTooShort);
+                                        Self::surface(&cmd);
                                     } else {
                                         // Process: transcribe -> format -> output
                                         self.process_audio(buffer).await;
@@ -404,6 +427,9 @@ impl App {
                                 }
                             }
                         }
+                        // Every path above (empty transcript, too short, STT
+                        // error, output done) ends back at Idle.
+                        self.set_tray_state(TrayState::Idle).await;
                     }
                     DictationCommand::Notify { message } => {
                         // Sent on cancel: release the microphone and discard the audio.
@@ -467,7 +493,8 @@ impl App {
             });
 
         // Step 4: Output
-        self.output_text(&formatted, &context.executable).await;
+        self.output_text(&formatted, &context.executable, !self.skip_enter)
+            .await;
 
         // Log the dictation for corrections
         let _ = self
@@ -498,16 +525,19 @@ impl App {
                 if text != result.text {
                     println!("[dictionary] \"{text}\"");
                 }
-                self.state_machine
+                let cmd = self
+                    .state_machine
                     .handle_event(DictationEvent::TranscriptionComplete { text: text.clone() });
+                Self::surface(&cmd);
                 Some(text)
             }
             Err(e) => {
-                tracing::error!("[error] Transcription failed: {e}");
-                self.state_machine
+                let cmd = self
+                    .state_machine
                     .handle_event(DictationEvent::ErrorOccurred {
                         message: format!("Transcription failed: {e}"),
                     });
+                Self::surface(&cmd);
                 None
             }
         }
@@ -572,9 +602,9 @@ impl App {
         }
     }
 
-    async fn output_text(&mut self, formatted: &str, executable: &str) {
+    async fn output_text(&mut self, formatted: &str, executable: &str, allow_enter: bool) {
         tracing::info!("[typing] Outputting text...");
-        match self.output.output_text(formatted, executable) {
+        match self.output.output_text(formatted, executable, allow_enter) {
             Ok(()) => {
                 tracing::info!("[done] Output complete");
             }
