@@ -3,6 +3,7 @@
 //! Types text character-by-character or falls back to clipboard paste for
 //! applications listed in `clipboard_apps`.
 
+use super::clipboard::Shortcut;
 use super::{PasteKeys, Segment};
 use crate::error::{Error, Result};
 
@@ -49,6 +50,21 @@ impl TypingOutput {
         }
     }
 
+    /// Deliver `segments`, with `press` for the keys of each paste.
+    fn deliver(
+        &self,
+        segments: &[Segment],
+        paste_keys: &PasteKeys,
+        enter: bool,
+        press: impl Fn(&Shortcut) -> Result<()>,
+    ) -> Result<()> {
+        perform_steps(segments, enter, |step| match step {
+            Step::Type(text) => self.type_text(text),
+            Step::Paste => press(&paste_keys()),
+            Step::Enter => self.auto_enter(),
+        })
+    }
+
     /// Press Enter unless Escape is pressed within the configured delay.
     fn auto_enter(&self) -> Result<()> {
         if self.auto_enter_delay_ms > 0 && wait_for_escape(self.auto_enter_delay_ms) {
@@ -85,11 +101,7 @@ impl super::TextOutput for TypingOutput {
         allow_enter: bool,
     ) -> Result<()> {
         let enter = self.auto_enter && allow_enter;
-        perform_steps(segments, enter, |step| match step {
-            Step::Type(text) => self.type_text(text),
-            Step::Paste => paste_keys().press(),
-            Step::Enter => self.auto_enter(),
-        })
+        self.deliver(segments, paste_keys, enter, Shortcut::press)
     }
 
     fn prefers_paste(&self, app_executable: &str) -> bool {
@@ -321,6 +333,31 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(performed, all[..=failing]);
         }
+    }
+
+    /// Only pastes, and no Enter: nothing is typed by this test.
+    #[test]
+    fn each_paste_presses_the_keys_looked_up_for_it() {
+        use std::cell::RefCell;
+
+        let expected = ["ctrl+v", "ctrl+shift+v", "shift+insert"]
+            .map(|keys| Shortcut::parse(keys).expect("usable"));
+        let focused = RefCell::new(expected.iter().cloned());
+        let look_up = || focused.borrow_mut().next().expect("one look-up per paste");
+        let pressed = RefCell::new(Vec::new());
+        let output = TypingOutput::new(0, false, 0, Vec::new());
+        output
+            .deliver(
+                &[Segment::Paste, Segment::Paste, Segment::Paste],
+                &look_up,
+                false,
+                |keys| {
+                    pressed.borrow_mut().push(keys.clone());
+                    Ok(())
+                },
+            )
+            .expect("delivered");
+        assert_eq!(*pressed.borrow(), expected);
     }
 
     #[test]

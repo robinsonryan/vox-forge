@@ -375,7 +375,7 @@ The names are Claude Code's built-in commands plus the skills and commands in `~
 
 Terminals paste with other keys than most apps. Right before it pastes, VoxForge looks up the focused app and presses `paste_shortcut` if the app is in `terminal_apps` or is not known, and `app_paste_shortcut` everywhere else. The same keys are used for `clipboard_apps`.
 
-An entry in `terminal_apps` is the app id that `voxforge test context` shows, or its last part: `ghostty` matches `com.mitchellh.ghostty`. Upper and lower case are the same, and `foot` does not match `football`. The default list has Ghostty, COSMIC Terminal, GNOME Terminal, Console and Ptyxis, Konsole, Yakuake, WezTerm, foot, kitty, Alacritty, xterm, Xfce Terminal, Tilix and Terminator. Your own list replaces it, so repeat the ones you use.
+An entry in `terminal_apps` is the app id that `voxforge test context` shows, or its last part: `ghostty` matches `com.mitchellh.ghostty`. Upper and lower case are the same, and `foot` does not match `football`. The default list has Ghostty, COSMIC Terminal, GNOME Terminal, Console and Ptyxis, Konsole, Yakuake, WezTerm, foot, kitty, Alacritty, xterm, UXTerm, urxvt, st, Xfce Terminal, MATE Terminal, LXTerminal, QTerminal, Deepin Terminal, elementary Terminal, Black Box, Contour, Warp, Rio, Tilix, Terminator, Terminology, Sakura, Guake, Tilda and cool-retro-term. Your own list replaces it, so repeat the ones you use.
 
 ### Corrections
 
@@ -418,7 +418,7 @@ sudo apt install wtype wl-clipboard
 
 ### Focused app
 
-VoxForge knows the focused app on Hyprland, Sway and COSMIC. On other Wayland desktops it sees only apps that run on XWayland; the rest are unknown. The app and its window title select the formatting mode when `default_mode = "auto"`, and the app selects the [paste keys](#paste-keys-per-app). The app name is part of the text sent to the formatting LLM. The window title never is.
+VoxForge knows the focused app on Hyprland, Sway and COSMIC. On other Wayland desktops it sees only apps that run on XWayland; the rest are unknown. The app and its window title select the formatting mode when `default_mode = "auto"`; for an app in `terminal_apps` only the app counts, because the title of a terminal can hold any word. The app also selects the [paste keys](#paste-keys-per-app). The app name is part of the text sent to the formatting LLM. The window title never is.
 
 ### Pasting on Wayland
 

@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
@@ -75,10 +75,6 @@ mod protocol {
 /// Pause before connecting again.
 const RECONNECT_PAUSE: Duration = Duration::from_secs(3);
 
-/// How long a closed window still counts as focused while its successor has not
-/// been announced. After the last window closes, no successor comes.
-const CLOSED_GRACE: Duration = Duration::from_secs(1);
-
 // ─── Bookkeeping ─────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -93,12 +89,11 @@ struct Tracked {
     current: Window,
     /// Includes changes the compositor has not marked as complete yet.
     pending: Window,
-    closed_at: Option<Instant>,
 }
 
 /// The open windows. Changes count only once the compositor says that a set is
 /// complete, so there is no moment with two focused windows, or none, while the
-/// focus moves.
+/// focus moves between open windows.
 #[derive(Debug)]
 struct Windows<K>(HashMap<K, Tracked>);
 
@@ -124,28 +119,21 @@ impl<K: Eq + Hash> Windows<K> {
         }
     }
 
-    fn close(&mut self, key: &K, now: Instant) {
-        if let Some(window) = self.0.get_mut(key) {
-            window.closed_at = Some(now);
-        }
+    /// Until the next window is announced as focused, the app is unknown.
+    fn close(&mut self, key: &K) {
+        self.0.remove(key);
     }
 
     /// The changes to all windows are complete.
     fn apply_all(&mut self) {
-        self.0.retain(|_, window| window.closed_at.is_none());
         for window in self.0.values_mut() {
             window.current = window.pending.clone();
         }
     }
 
     /// The focused window, or unknown if there is not exactly one.
-    fn focused(&self, now: Instant) -> AppContext {
-        let mut focused = self.0.values().filter(|window| {
-            window.current.is_focused
-                && window
-                    .closed_at
-                    .is_none_or(|closed| now.duration_since(closed) < CLOSED_GRACE)
-        });
+    fn focused(&self) -> AppContext {
+        let mut focused = self.0.values().filter(|window| window.current.is_focused);
         let (Some(window), None) = (focused.next(), focused.next()) else {
             return AppContext::unknown();
         };
@@ -175,7 +163,7 @@ fn is_activated(state: &[u8]) -> bool {
 // ─── Watcher ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
+pub(super) enum Status {
     /// Not connected, or the first window list is not complete.
     Connecting,
     /// The compositor does not offer the two protocols.
@@ -230,7 +218,11 @@ impl FocusWatcher {
         let watched = Arc::clone(&monitor);
         let thread = std::thread::Builder::new()
             .name("focus-watcher".to_string())
-            .spawn(move || watch(&watched));
+            .spawn(move || {
+                watch(&watched, std::iter::repeat_with(open_socket), || {
+                    std::thread::sleep(RECONNECT_PAUSE);
+                });
+            });
         if let Err(e) = thread {
             tracing::warn!("The focused app cannot be followed: {e}");
         }
@@ -244,7 +236,7 @@ impl FocusWatcher {
         match shared.status {
             Status::Unsupported => None,
             Status::Connecting => Some(AppContext::unknown()),
-            Status::Listening => Some(shared.windows.focused(Instant::now())),
+            Status::Listening => Some(shared.windows.focused()),
         }
     }
 
@@ -261,34 +253,47 @@ impl FocusWatcher {
     }
 }
 
-/// Stay connected for as long as the process runs.
-fn watch(monitor: &Arc<Monitor>) {
-    loop {
-        let ended = open_socket(
-            Path::new(&std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()),
-            std::env::var_os("WAYLAND_DISPLAY"),
-        )
-        .map_err(Into::into)
-        .and_then(|socket| listen(socket, monitor));
+#[cfg(test)]
+impl FocusWatcher {
+    /// A watcher without a thread, for the tests of its users.
+    pub(super) fn in_status(status: Status) -> Self {
+        let monitor = Monitor::new();
+        monitor.set_status(status);
+        Self(Arc::new(monitor))
+    }
+}
+
+/// Follow one connection after the other, with a pause after each. `connections`
+/// has no end outside tests.
+fn watch(
+    monitor: &Arc<Monitor>,
+    connections: impl Iterator<Item = std::io::Result<UnixStream>>,
+    pause: impl Fn(),
+) {
+    for socket in connections {
+        let ended = socket
+            .map_err(Into::into)
+            .and_then(|socket| listen(socket, monitor));
         if let Err(e) = ended {
             tracing::debug!("No connection to the compositor's window list: {e}");
         }
         monitor.reset();
-        std::thread::sleep(RECONNECT_PAUSE);
+        pause();
     }
 }
 
-/// Connect to `display`, or to any compositor in `runtime_dir` if the service
-/// was started before the variable was set.
-fn open_socket(runtime_dir: &Path, display: Option<OsString>) -> std::io::Result<UnixStream> {
-    if let Some(display) = display {
-        return UnixStream::connect(runtime_dir.join(display));
-    }
-    std::fs::read_dir(runtime_dir)?
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("wayland-"))
-        .find_map(|entry| UnixStream::connect(entry.path()).ok())
-        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+/// Connect to the compositor of this session.
+fn open_socket() -> std::io::Result<UnixStream> {
+    connect_to(
+        Path::new(&std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()),
+        std::env::var_os("WAYLAND_DISPLAY"),
+    )
+}
+
+/// Connect to `display`, by default `wayland-0`. `wtype` and `wl-copy` choose
+/// the compositor in the same way.
+fn connect_to(runtime_dir: &Path, display: Option<OsString>) -> std::io::Result<UnixStream> {
+    UnixStream::connect(runtime_dir.join(display.unwrap_or_else(|| "wayland-0".into())))
 }
 
 /// Follow the window list until the connection or the list ends.
@@ -408,7 +413,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Listener {
             }
             ext_handle::Event::Done => windows.apply_names(&key),
             ext_handle::Event::Closed => {
-                windows.close(&key, Instant::now());
+                windows.close(&key);
                 if let Some(handle) = listener.handles.remove(&key) {
                     handle.destroy();
                 }
@@ -487,12 +492,12 @@ mod tests {
     }
 
     fn app(windows: &Windows<u32>) -> String {
-        windows.focused(Instant::now()).app_name
+        windows.focused().app_name
     }
 
     #[test]
     fn the_focused_window_has_its_app_and_title() {
-        let context = two_windows().focused(Instant::now());
+        let context = two_windows().focused();
         assert_eq!(context.app_name, GHOSTTY);
         assert_eq!(context.executable, GHOSTTY);
         assert_eq!(context.window_title, "title 1");
@@ -517,8 +522,8 @@ mod tests {
     #[test]
     fn a_closed_window_is_replaced_by_the_next_focused_one() {
         let mut windows = two_windows();
-        windows.close(&1, Instant::now());
-        assert_eq!(app(&windows), GHOSTTY);
+        windows.close(&1);
+        assert_eq!(app(&windows), "unknown");
         focus(&mut windows, 2, true);
         windows.apply_all();
         assert_eq!(app(&windows), EDITOR);
@@ -526,14 +531,15 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_window_without_a_successor_is_soon_unknown() {
+    fn a_closed_window_without_a_successor_is_unknown_at_once() {
         let mut windows = two_windows();
-        let now = Instant::now();
-        windows.close(&1, now);
-        assert_eq!(windows.focused(now).app_name, GHOSTTY);
-        let later = windows.focused(now + CLOSED_GRACE);
-        assert_eq!(later.app_name, "unknown");
-        assert_eq!(later.window_title, "");
+        windows.close(&1);
+        for _ in 0..2 {
+            let context = windows.focused();
+            assert_eq!(context.app_name, "unknown");
+            assert_eq!(context.window_title, "");
+            windows.apply_all();
+        }
     }
 
     #[test]
@@ -543,11 +549,11 @@ mod tests {
             window.title = "new".to_string();
             window.app_id = "foot".to_string();
         });
-        let context = windows.focused(Instant::now());
+        let context = windows.focused();
         assert_eq!(context.app_name, GHOSTTY);
         assert_eq!(context.window_title, "title 1");
         windows.apply_names(&1);
-        let context = windows.focused(Instant::now());
+        let context = windows.focused();
         assert_eq!(context.app_name, "foot");
         assert_eq!(context.window_title, "new");
     }
@@ -579,7 +585,7 @@ mod tests {
         focus(&mut windows, 1, true);
         windows.change(&1, |window| window.app_id = String::new());
         windows.apply_all();
-        let context = windows.focused(Instant::now());
+        let context = windows.focused();
         assert_eq!(context.app_name, "unknown");
         assert_eq!(context.executable, "");
         assert_eq!(context.window_title, "title 1");
@@ -589,7 +595,7 @@ mod tests {
     fn an_event_for_an_unknown_window_is_ignored() {
         let mut windows = two_windows();
         focus(&mut windows, 9, true);
-        windows.close(&9, Instant::now());
+        windows.close(&9);
         windows.apply_all();
         assert_eq!(app(&windows), GHOSTTY);
     }
@@ -609,16 +615,22 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_is_found_by_name_or_by_looking() {
+    fn only_the_named_socket_or_wayland_0_is_used() {
+        use std::os::unix::net::UnixListener;
+
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(open_socket(dir.path(), None).is_err());
-        assert!(open_socket(dir.path(), Some("wayland-1".into())).is_err());
-        std::fs::write(dir.path().join("wayland-1.lock"), "").expect("lock file");
+        assert!(connect_to(dir.path(), None).is_err());
+        assert!(connect_to(dir.path(), Some("wayland-1".into())).is_err());
         let path = dir.path().join("wayland-1");
-        let _server = std::os::unix::net::UnixListener::bind(&path).expect("socket");
-        assert!(open_socket(dir.path(), None).is_ok());
-        assert!(open_socket(dir.path(), Some("wayland-1".into())).is_ok());
-        assert!(open_socket(Path::new("/nonexistent"), Some(path.into())).is_ok());
+        let _named = UnixListener::bind(&path).expect("socket");
+        assert!(connect_to(dir.path(), Some("wayland-1".into())).is_ok());
+        assert!(connect_to(Path::new("/nonexistent"), Some(path.into())).is_ok());
+        // This one can belong to a nested or second compositor.
+        assert!(connect_to(dir.path(), None).is_err());
+
+        let _default = UnixListener::bind(dir.path().join("wayland-0")).expect("socket");
+        assert!(connect_to(dir.path(), None).is_ok());
+        assert!(connect_to(dir.path(), Some("wayland-2".into())).is_err());
     }
 
     // The tests below speak the wire format to `listen`. They check the event
@@ -685,12 +697,18 @@ mod tests {
         globals: &[(&str, u32)],
     ) -> (Peer, u32, FocusWatcher, std::thread::JoinHandle<bool>) {
         let (client, server) = UnixStream::pair().expect("sockets");
-        server
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("timeout");
         let watcher = FocusWatcher(Arc::new(Monitor::new()));
         let monitor = Arc::clone(&watcher.0);
         let thread = std::thread::spawn(move || listen(client, &monitor).is_ok());
+        let (peer, registry) = handshake(server, globals);
+        (peer, registry, watcher, thread)
+    }
+
+    /// Answer the first round trip of a client. Returns its registry too.
+    fn handshake(server: UnixStream, globals: &[(&str, u32)]) -> (Peer, u32) {
+        server
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
         let mut peer = Peer(server);
         let registry = last_word(&peer.request(1, 1));
         let callback = last_word(&peer.request(1, 0));
@@ -698,7 +716,20 @@ mod tests {
             peer.global(registry, name, interface, *version);
         }
         peer.send(callback, 0, &0_u32.to_ne_bytes());
-        (peer, registry, watcher, thread)
+        (peer, registry)
+    }
+
+    /// Announce one window of `app`, which has the focus.
+    fn announce(peer: &mut Peer, registry: u32, app: &str) {
+        let info = last_word(&peer.request(registry, 0));
+        let list = last_word(&peer.request(registry, 0));
+        peer.send(list, 0, &LIST.to_ne_bytes());
+        peer.send(LIST, 3, &string(app));
+        peer.send(LIST, 1, &[]);
+        let handle = word(&peer.request(info, 1), 0);
+        // An array: its length in bytes, then the state "activated".
+        peer.send(handle, 8, &[4_u32, 2].map(u32::to_ne_bytes).concat());
+        peer.send(info, 2, &[]);
     }
 
     const BOTH: [(&str, u32); 2] = [
@@ -776,5 +807,40 @@ mod tests {
         watcher.0.reset();
         assert_eq!(watcher.focused().expect("supported").app_name, "unknown");
         assert_eq!(watcher.0.lock().status, Status::Connecting);
+    }
+
+    #[test]
+    fn the_watcher_forgets_pauses_and_connects_again() {
+        let (first, first_server) = UnixStream::pair().expect("sockets");
+        let (second, second_server) = UnixStream::pair().expect("sockets");
+        let refused = Err(std::io::ErrorKind::ConnectionRefused.into());
+        let watcher = FocusWatcher(Arc::new(Monitor::new()));
+        let monitor = Arc::clone(&watcher.0);
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&steps);
+        let thread = std::thread::spawn(move || {
+            let note = |step| log.lock().expect("not poisoned").push(step);
+            let connections = [Ok(first), refused, Ok(second)]
+                .into_iter()
+                .inspect(|_| note("connect"));
+            let paused = FocusWatcher(Arc::clone(&monitor));
+            watch(&monitor, connections, || {
+                note("pause");
+                assert_eq!(paused.focused().expect("supported").app_name, "unknown");
+                assert!(paused.0.lock().windows.0.is_empty());
+            });
+        });
+
+        for (server, app) in [(first_server, GHOSTTY), (second_server, EDITOR)] {
+            let (mut peer, registry) = handshake(server, &BOTH);
+            announce(&mut peer, registry, app);
+            watcher.wait_until_ready(Duration::from_secs(10));
+            assert_eq!(watcher.focused().expect("supported").app_name, app);
+        }
+        thread.join().expect("no panic");
+        assert_eq!(
+            *steps.lock().expect("not poisoned"),
+            ["connect", "pause"].repeat(3)
+        );
     }
 }

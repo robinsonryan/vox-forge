@@ -11,6 +11,8 @@ pub struct LinuxWindowDetector {
     session_type: SessionType,
     /// Runs in a [`SessionType::Wayland`] session.
     watcher: Option<FocusWatcher>,
+    /// [`detect_x11`], except in tests.
+    x11_lookup: fn() -> Result<AppContext>,
 }
 
 enum SessionType {
@@ -29,6 +31,7 @@ impl LinuxWindowDetector {
         Self {
             session_type,
             watcher,
+            x11_lookup: detect_x11,
         }
     }
 
@@ -111,35 +114,6 @@ impl LinuxWindowDetector {
             ))
         }
     }
-
-    #[allow(clippy::unused_self)]
-    fn detect_x11(&self) -> Result<AppContext> {
-        // xdotool getactivewindow getwindowclassname
-        let class_output = Command::new("xdotool")
-            .args(["getactivewindow", "getwindowclassname"])
-            .output()
-            .map_err(|e| Error::Platform(format!("xdotool class failed: {e}")))?;
-
-        let class = String::from_utf8_lossy(&class_output.stdout)
-            .trim()
-            .to_string();
-
-        // xdotool getactivewindow getwindowname
-        let name_output = Command::new("xdotool")
-            .args(["getactivewindow", "getwindowname"])
-            .output()
-            .map_err(|e| Error::Platform(format!("xdotool name failed: {e}")))?;
-
-        let title = String::from_utf8_lossy(&name_output.stdout)
-            .trim()
-            .to_string();
-
-        Ok(AppContext {
-            app_name: class.clone(),
-            window_title: title,
-            executable: class.to_lowercase(),
-        })
-    }
 }
 
 impl WindowDetector for LinuxWindowDetector {
@@ -152,13 +126,13 @@ impl WindowDetector for LinuxWindowDetector {
                 .as_ref()
                 .and_then(FocusWatcher::focused)
                 // Without the protocols, apps that run on XWayland are still found.
-                .map_or_else(|| self.detect_x11(), Ok),
-            SessionType::X11 => self.detect_x11(),
+                .map_or_else(self.x11_lookup, Ok),
+            SessionType::X11 => (self.x11_lookup)(),
             SessionType::Unknown => {
                 // Try each method in order
                 self.detect_hyprland()
                     .or_else(|_| self.detect_sway())
-                    .or_else(|_| self.detect_x11())
+                    .or_else(|_| (self.x11_lookup)())
             }
         };
 
@@ -174,6 +148,34 @@ impl WindowDetector for LinuxWindowDetector {
             watcher.wait_until_ready(timeout);
         }
     }
+}
+
+fn detect_x11() -> Result<AppContext> {
+    // xdotool getactivewindow getwindowclassname
+    let class_output = Command::new("xdotool")
+        .args(["getactivewindow", "getwindowclassname"])
+        .output()
+        .map_err(|e| Error::Platform(format!("xdotool class failed: {e}")))?;
+
+    let class = String::from_utf8_lossy(&class_output.stdout)
+        .trim()
+        .to_string();
+
+    // xdotool getactivewindow getwindowname
+    let name_output = Command::new("xdotool")
+        .args(["getactivewindow", "getwindowname"])
+        .output()
+        .map_err(|e| Error::Platform(format!("xdotool name failed: {e}")))?;
+
+    let title = String::from_utf8_lossy(&name_output.stdout)
+        .trim()
+        .to_string();
+
+    Ok(AppContext {
+        app_name: class.clone(),
+        window_title: title,
+        executable: class.to_lowercase(),
+    })
 }
 
 fn detect_session_type() -> SessionType {
@@ -232,6 +234,7 @@ fn find_focused_node(node: &serde_json::Value) -> Option<&serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::cosmic::Status;
 
     #[test]
     fn detect_session_hyprland() {
@@ -393,6 +396,30 @@ mod tests {
         assert!(focused.is_none());
     }
 
+    /// With the protocols the X server is not asked, even before the first window
+    /// list: it can still name the app that had the focus before.
+    #[test]
+    fn the_x11_lookup_answers_only_for_a_compositor_without_the_protocols() {
+        for (status, app) in [
+            (Status::Unsupported, "Gimp"),
+            (Status::Connecting, "unknown"),
+            (Status::Listening, "unknown"),
+        ] {
+            let detector = LinuxWindowDetector {
+                session_type: SessionType::Wayland,
+                watcher: Some(FocusWatcher::in_status(status)),
+                x11_lookup: || {
+                    Ok(AppContext {
+                        app_name: "Gimp".to_string(),
+                        ..AppContext::default()
+                    })
+                },
+            };
+            let context = detector.active_window().expect("never fails");
+            assert_eq!(context.app_name, app, "{status:?}");
+        }
+    }
+
     #[test]
     fn active_window_never_panics() {
         // LinuxWindowDetector::active_window should always return Ok
@@ -400,6 +427,7 @@ mod tests {
         let detector = LinuxWindowDetector {
             session_type: SessionType::Unknown,
             watcher: None,
+            x11_lookup: detect_x11,
         };
         let result = detector.active_window();
         assert!(result.is_ok());

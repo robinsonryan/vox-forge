@@ -37,14 +37,19 @@ fn paste_wayland(text: &str, paste_keys: &PasteKeys) -> Result<()> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
 
-    // Set clipboard via wl-copy
+    paste_over(saved, text, paste_keys, wl_copy, Shortcut::press)
+}
+
+/// Set the Wayland clipboard.
+fn wl_copy(text: &str) -> Result<()> {
+    use std::io::Write;
+
     let mut child = std::process::Command::new("wl-copy")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| Error::Output(format!("Failed to run wl-copy: {e}")))?;
 
     if let Some(stdin) = child.stdin.as_mut() {
-        use std::io::Write;
         stdin
             .write_all(text.as_bytes())
             .map_err(|e| Error::Output(format!("Failed to write to wl-copy: {e}")))?;
@@ -53,51 +58,38 @@ fn paste_wayland(text: &str, paste_keys: &PasteKeys) -> Result<()> {
     child
         .wait()
         .map_err(|e| Error::Output(format!("wl-copy failed: {e}")))?;
-
-    // Brief delay to let clipboard settle
-    std::thread::sleep(Duration::from_millis(50));
-
-    paste_keys().press()?;
-
-    // Restore original clipboard (best-effort)
-    if let Some(original) = saved {
-        let mut child = std::process::Command::new("wl-copy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .ok();
-        if let Some(ref mut c) = child {
-            if let Some(stdin) = c.stdin.as_mut() {
-                use std::io::Write;
-                let _ = stdin.write_all(original.as_bytes());
-            }
-            let _ = c.wait();
-        }
-    }
-
     Ok(())
 }
 
 /// X11 paste using arboard + enigo.
 fn paste_x11(text: &str, paste_keys: &PasteKeys) -> Result<()> {
-    use arboard::Clipboard;
-
-    let mut clipboard =
-        Clipboard::new().map_err(|e| Error::Output(format!("Failed to access clipboard: {e}")))?;
-
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| Error::Output(format!("Failed to access clipboard: {e}")))?;
     let saved = clipboard.get_text().ok();
+    let copy = |text: &str| {
+        clipboard
+            .set_text(text)
+            .map_err(|e| Error::Output(format!("Failed to set clipboard text: {e}")))
+    };
+    paste_over(saved, text, paste_keys, copy, Shortcut::press)
+}
 
-    clipboard
-        .set_text(text)
-        .map_err(|e| Error::Output(format!("Failed to set clipboard text: {e}")))?;
-
+/// Copy `text`, press the keys of the app focused by then, and copy `saved` again.
+fn paste_over(
+    saved: Option<String>,
+    text: &str,
+    paste_keys: &PasteKeys,
+    mut copy: impl FnMut(&str) -> Result<()>,
+    press: impl FnOnce(&Shortcut) -> Result<()>,
+) -> Result<()> {
+    copy(text)?;
+    // Brief delay to let clipboard settle
     std::thread::sleep(Duration::from_millis(50));
-
-    paste_keys().press()?;
-
+    press(&paste_keys())?;
+    // Best-effort: the text is in the app by now.
     if let Some(original) = saved {
-        let _ = clipboard.set_text(&original);
+        let _ = copy(&original);
     }
-
     Ok(())
 }
 
@@ -232,6 +224,34 @@ mod tests {
     fn the_default_shortcut_is_the_default_setting() {
         let setting = crate::config::VoiceCommandsConfig::default().paste_shortcut;
         assert_eq!(Shortcut::parse(&setting), Some(Shortcut::default()));
+    }
+
+    #[test]
+    fn the_looked_up_keys_are_pressed_while_the_text_is_on_the_clipboard() {
+        use std::cell::RefCell;
+
+        for keys in ["ctrl+v", "ctrl+shift+v", "shift+insert"] {
+            let keys = Shortcut::parse(keys).expect("usable");
+            let steps = RefCell::new(Vec::new());
+            let look_up = || {
+                steps.borrow_mut().push("look up".to_string());
+                keys.clone()
+            };
+            let copy = |text: &str| {
+                steps.borrow_mut().push(format!("copy {text}"));
+                Ok(())
+            };
+            let press = |pressed: &Shortcut| {
+                assert_eq!(*pressed, keys);
+                steps.borrow_mut().push("press".to_string());
+                Ok(())
+            };
+            paste_over(Some("old".to_string()), "new", &look_up, copy, press).expect("pasted");
+            assert_eq!(
+                *steps.borrow(),
+                ["copy new", "look up", "press", "copy old"]
+            );
+        }
     }
 
     #[test]

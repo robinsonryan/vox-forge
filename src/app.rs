@@ -242,6 +242,23 @@ impl App {
         }
     }
 
+    /// The formatting mode for `app`. The title of a terminal does not count: the
+    /// shell or a program sets it, so it can hold any word.
+    fn formatting_mode(&self, app: &AppContext) -> FormattingMode {
+        let title = if self.config.voice_commands.is_terminal(&app.app_name) {
+            ""
+        } else {
+            &app.window_title
+        };
+        prompt::resolve_mode(
+            &self.config.formatting.default_mode,
+            &self.config.formatting.auto_rules,
+            &app.app_name,
+            title,
+            &app.executable,
+        )
+    }
+
     async fn set_tray_state(&self, state: TrayState) {
         if let Some(ref tray) = self.tray {
             tray.set_state(state).await;
@@ -586,13 +603,7 @@ impl App {
         // Step 2: Detect context and resolve formatting mode
         let context = self.focused_app();
 
-        let mode = prompt::resolve_mode(
-            &self.config.formatting.default_mode,
-            &self.config.formatting.auto_rules,
-            &context.app_name,
-            &context.window_title,
-            &context.executable,
-        );
+        let mode = self.formatting_mode(&context);
 
         println!(
             "[formatting] Mode: {mode:?}, app: {}, sending to LLM...",
@@ -1585,11 +1596,35 @@ mod tests {
     #[tokio::test]
     async fn an_unusable_paste_shortcut_is_reported_on_reload_and_replaced() {
         let (mut app, _) = stub_app("", false);
+        let both_defaults = ["ctrl+shift+v", "ctrl+v"];
         for (terminal, other, used, reported) in [
-            ("ctrl-shift-v", "ctrl+v", ["ctrl+shift+v", "ctrl+v"], 1),
-            ("shift+insert", "super+v", ["shift+insert", "super+v"], 0),
-            ("ctrl+shift+v", "hyper+v", ["ctrl+shift+v", "ctrl+v"], 1),
-            ("hyper+v", "v", ["ctrl+shift+v", "ctrl+v"], 2),
+            (
+                "ctrl-shift-v",
+                "ctrl+v",
+                both_defaults,
+                vec!["voice_commands.paste_shortcut \"ctrl-shift-v\" cannot"],
+            ),
+            (
+                "shift+insert",
+                "super+v",
+                ["shift+insert", "super+v"],
+                vec![],
+            ),
+            (
+                "ctrl+shift+v",
+                "hyper+v",
+                both_defaults,
+                vec!["voice_commands.app_paste_shortcut \"hyper+v\" cannot"],
+            ),
+            (
+                "hyper+v",
+                "v",
+                both_defaults,
+                vec![
+                    "voice_commands.paste_shortcut \"hyper+v\" cannot",
+                    "voice_commands.app_paste_shortcut \"v\" cannot",
+                ],
+            ),
         ] {
             let mut config = Config::default();
             config.voice_commands.paste_shortcut = terminal.to_string();
@@ -1602,8 +1637,10 @@ mod tests {
                 used.map(|keys| Shortcut::parse(keys).expect("usable"))
             );
             let sent = crate::notify::tests::take_sent();
-            assert_eq!(sent.len(), reported, "{sent:?}");
-            assert!(sent.iter().all(|notice| notice.contains("paste_shortcut")));
+            assert_eq!(sent.len(), reported.len(), "{sent:?}");
+            for (notice, setting) in sent.iter().zip(reported) {
+                assert!(notice.contains(setting), "{notice}");
+            }
         }
     }
 
@@ -1648,6 +1685,37 @@ mod tests {
             app.window_detector = Box::new(FocusSequence(Mutex::new(vec![focused])));
             assert_eq!(app.paste_keys(), keys(expected), "{focused}");
         }
+    }
+
+    #[test]
+    fn the_title_of_a_terminal_does_not_pick_the_formatting_mode() {
+        let (app, _) = stub_app("", false);
+        let mode = |app_id: &str, title: &str| {
+            app.formatting_mode(&AppContext {
+                app_name: app_id.to_string(),
+                window_title: title.to_string(),
+                executable: app_id.to_lowercase(),
+            })
+        };
+        for (title, elsewhere) in [
+            ("✳ Fix the mail import", FormattingMode::Email),
+            ("✳ Review teams rota", FormattingMode::Chat),
+            ("✳ Signal handling in the daemon", FormattingMode::Chat),
+            ("✳ Authorized keys cleanup", FormattingMode::Code),
+            ("~/dev/voxforge: nvim src/app.rs", FormattingMode::Code),
+            ("ryan@little-lenovo: ~", FormattingMode::Standard),
+        ] {
+            for terminal in [GHOSTTY, "com.system76.CosmicTerm"] {
+                assert_eq!(mode(terminal, title), FormattingMode::Standard, "{title}");
+            }
+            // The app id of a terminal still counts.
+            assert_eq!(mode("kitty", title), FormattingMode::Code, "{title}");
+            assert_eq!(mode("google-chrome", title), elsewhere, "{title}");
+        }
+        assert_eq!(
+            mode("google-chrome", "Inbox - Gmail - Google Chrome"),
+            FormattingMode::Email
+        );
     }
 
     /// The keys follow the focus; the text and Enter do not.
