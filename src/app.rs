@@ -406,6 +406,13 @@ impl App {
                         }
                     }
                     DictationCommand::Notify { message } => {
+                        // Sent on cancel: release the microphone and discard the audio.
+                        if let Some((handle, _)) = recording.take()
+                            && let Err(e) = handle.stop()
+                        {
+                            tracing::warn!("Failed to stop cancelled recording: {e}");
+                        }
+                        self.set_tray_state(TrayState::Idle).await;
                         crate::notify::notify("VoxForge", &message);
                     }
                     DictationCommand::HandleError { message } => {
