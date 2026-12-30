@@ -45,3 +45,18 @@ To check on little-lenovo
   mail import" chose email style, whose paragraph breaks are typed as Enter). Dictation into Ghostty
   keeps the standard style it has today.
 - "Activated" does mean keyboard focus on COSMIC (cosmic-comp aef7e8b, `update_active`).
+
+## After the audit (2026-12-29)
+
+Nothing claimed but missing; no defect on COSMIC. Accepted and recorded:
+- A2: "protocol missing" does not mean unknown. On a Wayland desktop without the two protocols (GNOME,
+  KDE) `xdotool` still answers for XWayland apps, and can name the app focused before, so a native
+  terminal there may get Ctrl+V. Ryan's machines run COSMIC.
+- A3: the look-up before a paste runs inside the output layer. On COSMIC it reads memory; on X11 it
+  starts `xdotool` twice, without a time limit, like the look-up that was there before.
+- A1: the session type is read once at start. A daemon started without `WAYLAND_DISPLAY` and
+  `XDG_SESSION_TYPE=wayland` has no detection until it restarts; little-lenovo's service has both.
+- A5's auto-enter is unchanged code (Enter does not depend on the app); its test covers the typed path
+  only. A8's wait is tested in the watcher, not through the command.
+- Sixth on-device check: with a launcher or panel pop-up open, which window counts as focused.
+
