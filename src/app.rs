@@ -1050,6 +1050,15 @@ mod tests {
     /// The segments, and whether Enter was allowed.
     type Delivered = (Vec<Segment>, bool);
 
+    /// The step at which [`StubOutput`] fails.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StubFailure {
+        /// The ordinary path, before anything is delivered.
+        Paste,
+        /// Every delivery, after it is recorded.
+        Delivery,
+    }
+
     /// Output that records deliveries, with or without text on the clipboard.
     #[derive(Clone, Default)]
     struct StubOutput {
@@ -1057,8 +1066,7 @@ mod tests {
         has_text: bool,
         cannot_paste: bool,
         prefers_paste: bool,
-        paste_fails: bool,
-        fails: bool,
+        failure: Option<StubFailure>,
         /// The keys pressed for each paste.
         pressed: Arc<Mutex<Vec<Shortcut>>>,
     }
@@ -1071,7 +1079,7 @@ mod tests {
             paste_keys: &PasteKeys,
             allow_enter: bool,
         ) -> Result<()> {
-            if self.paste_fails {
+            if self.failure == Some(StubFailure::Paste) {
                 return Err(Error::Output("stub paste failure".to_string()));
             }
             if self.prefers_paste {
@@ -1103,7 +1111,7 @@ mod tests {
                 .lock()
                 .expect("not poisoned")
                 .push((segments.to_vec(), enter));
-            if self.fails {
+            if self.failure == Some(StubFailure::Delivery) {
                 return Err(Error::Output("stub failure".to_string()));
             }
             Ok(())
@@ -1432,7 +1440,7 @@ mod tests {
         let (mut app, _) = stub_app("One.\nTwo.", false);
         let output = StubOutput {
             prefers_paste: true,
-            paste_fails: true,
+            failure: Some(StubFailure::Paste),
             ..StubOutput::default()
         };
         app.output = Box::new(output.clone());
@@ -1454,7 +1462,7 @@ mod tests {
             app.output = Box::new(StubOutput {
                 cannot_paste: true,
                 prefers_paste,
-                fails: true,
+                failure: Some(StubFailure::Delivery),
                 ..StubOutput::default()
             });
             crate::notify::tests::take_sent();
@@ -1572,7 +1580,7 @@ mod tests {
             let (mut app, _) = stub_app("Slash details slash paste.", false);
             let output = StubOutput {
                 has_text: true,
-                fails: true,
+                failure: Some(StubFailure::Delivery),
                 ..StubOutput::default()
             };
             app.output = Box::new(output.clone());
